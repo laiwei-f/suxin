@@ -421,6 +421,7 @@ function ReaderWorkspace() {
               onOpenMindMapForBook={handleOpenMindMapForBook}
               onAddCustomBook={store.addCustomBook}
               onDeleteCustomBook={store.deleteCustomBook}
+              desktopDataDir={store.desktopDataDir}
             />
           )}
           {activeTab === 'chronicle' && (

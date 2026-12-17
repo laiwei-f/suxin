@@ -30,6 +30,14 @@ import {
   saveLocalCustomBook,
 } from '../lib/localBookDb';
 import { isTauriRuntime } from '../lib/apiClient';
+import {
+  deleteDesktopBook,
+  getDesktopDataDir,
+  loadDesktopBooks,
+  readDesktopJsonOptional,
+  saveDesktopBook,
+  writeDesktopJson,
+} from '../lib/tauriStorage';
 import { BUILTIN_BOOKS, DEFAULT_STARTER_ANNOTATIONS } from '../data/books';
 import {
   AiHistoryEntry,
@@ -96,6 +104,8 @@ export function useReaderStore() {
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [desktopReady, setDesktopReady] = useState(!isTauriRuntime());
+  const [desktopDataDir, setDesktopDataDir] = useState<string | null>(null);
 
   const [annotations, setAnnotations] = useState<AnnotationItem[]>(() =>
     readLocal<AnnotationItem[]>(LS_KEYS.annotations, DEFAULT_STARTER_ANNOTATIONS)
@@ -127,7 +137,10 @@ export function useReaderStore() {
     } catch {
       // ignore
     }
-  }, [prefs]);
+    if (isTauriRuntime() && desktopReady) {
+      void writeDesktopJson('prefs.json', prefs);
+    }
+  }, [desktopReady, prefs]);
 
   useEffect(() => {
     if (!user) {
@@ -136,8 +149,11 @@ export function useReaderStore() {
       } catch {
         // ignore
       }
+      if (isTauriRuntime() && desktopReady) {
+        void writeDesktopJson('annotations.json', annotations);
+      }
     }
-  }, [annotations, user]);
+  }, [annotations, desktopReady, user]);
 
   useEffect(() => {
     if (!user) {
@@ -146,8 +162,11 @@ export function useReaderStore() {
       } catch {
         // ignore
       }
+      if (isTauriRuntime() && desktopReady) {
+        void writeDesktopJson('bookmarks.json', bookmarks);
+      }
     }
-  }, [bookmarks, user]);
+  }, [bookmarks, desktopReady, user]);
 
   useEffect(() => {
     if (!user) {
@@ -156,8 +175,11 @@ export function useReaderStore() {
       } catch {
         // ignore
       }
+      if (isTauriRuntime() && desktopReady) {
+        void writeDesktopJson('entity_marks.json', entityMarks);
+      }
     }
-  }, [entityMarks, user]);
+  }, [desktopReady, entityMarks, user]);
 
   useEffect(() => {
     if (!user) {
@@ -166,8 +188,11 @@ export function useReaderStore() {
       } catch {
         // ignore
       }
+      if (isTauriRuntime() && desktopReady) {
+        void writeDesktopJson('ai_history.json', aiHistory);
+      }
     }
-  }, [aiHistory, user]);
+  }, [aiHistory, desktopReady, user]);
 
   // Boot connection test + auth subscription
   useEffect(() => {
@@ -185,6 +210,82 @@ export function useReaderStore() {
     if (!authReady) return;
 
     if (!uid) {
+      if (isTauriRuntime()) {
+        (async () => {
+          try {
+            const dir = await getDesktopDataDir();
+            setDesktopDataDir(dir);
+
+            const [diskAnn, diskBm, diskEnt, diskAi, diskPrefs] = await Promise.all([
+              readDesktopJsonOptional<AnnotationItem[]>('annotations.json'),
+              readDesktopJsonOptional<BookmarkItem[]>('bookmarks.json'),
+              readDesktopJsonOptional<UserEntityMark[]>('entity_marks.json'),
+              readDesktopJsonOptional<AiHistoryEntry[]>('ai_history.json'),
+              readDesktopJsonOptional<ReaderPreferences>('prefs.json'),
+            ]);
+
+            if (Array.isArray(diskAnn)) {
+              setAnnotations(diskAnn);
+            } else {
+              const initAnn = readLocal<AnnotationItem[]>(
+                LS_KEYS.annotations,
+                DEFAULT_STARTER_ANNOTATIONS
+              );
+              setAnnotations(initAnn);
+              await writeDesktopJson('annotations.json', initAnn);
+            }
+
+            if (Array.isArray(diskBm)) {
+              setBookmarks(diskBm);
+            } else {
+              const initBm = readLocal<BookmarkItem[]>(LS_KEYS.bookmarks, []);
+              setBookmarks(initBm);
+              await writeDesktopJson('bookmarks.json', initBm);
+            }
+
+            if (Array.isArray(diskEnt)) {
+              setEntityMarks(diskEnt);
+            } else {
+              const initEnt = readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, []);
+              setEntityMarks(initEnt);
+              await writeDesktopJson('entity_marks.json', initEnt);
+            }
+
+            if (Array.isArray(diskAi)) {
+              setAiHistory(diskAi);
+            } else {
+              const initAi = readLocal<AiHistoryEntry[]>(LS_KEYS.aiHistory, []);
+              setAiHistory(initAi);
+              await writeDesktopJson('ai_history.json', initAi);
+            }
+
+            if (diskPrefs) {
+              setPrefs(diskPrefs);
+            } else {
+              const initPrefs = readLocal<ReaderPreferences>(LS_KEYS.prefs, DEFAULT_PREFS);
+              setPrefs(initPrefs);
+              await writeDesktopJson('prefs.json', initPrefs);
+            }
+
+            let books = await loadDesktopBooks();
+            if (books.length === 0) {
+              const legacyBooks = await loadLocalCustomBooks();
+              if (legacyBooks.length > 0) {
+                for (const lb of legacyBooks) {
+                  await saveDesktopBook(lb);
+                  await removeLocalCustomBook(lb.id);
+                }
+                books = await loadDesktopBooks();
+              }
+            }
+            setCustomBooks(books);
+          } finally {
+            setDesktopReady(true);
+          }
+        })();
+        return;
+      }
+
       setAnnotations(readLocal<AnnotationItem[]>(LS_KEYS.annotations, DEFAULT_STARTER_ANNOTATIONS));
       setBookmarks(readLocal<BookmarkItem[]>(LS_KEYS.bookmarks, []));
       setEntityMarks(readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, []));
@@ -981,8 +1082,12 @@ export function useReaderStore() {
 
       const firstChapterId = formattedChapters[0]?.id || 'ch_00001';
 
-      // Always store complete book (chunked chapters + deduplicated EPUB Blobs) in IndexedDB
-      await saveLocalCustomBook(newBook, input.assetBlobs);
+      // In Tauri desktop, store directly into portable <exe_dir>/data/books/<id>/; otherwise IndexedDB
+      if (isTauriRuntime()) {
+        await saveDesktopBook(newBook, input.assetBlobs);
+      } else {
+        await saveLocalCustomBook(newBook, input.assetBlobs);
+      }
 
       if (!user?.uid) {
         setCustomBooks((prev) => [newBook, ...prev]);
@@ -1067,7 +1172,10 @@ export function useReaderStore() {
     async (bookId: string) => {
       const target = customBooks.find((b) => b.id === bookId);
       setCustomBooks((prev) => prev.filter((b) => b.id !== bookId));
-      await removeLocalCustomBook(bookId);
+      if (isTauriRuntime()) {
+        await deleteDesktopBook(bookId);
+      }
+      await removeLocalCustomBook(bookId).catch(() => undefined);
       if (!user?.uid || !target) return;
       try {
         const cloudChs = target.chapters.slice(0, 500);
@@ -1140,6 +1248,7 @@ export function useReaderStore() {
     authReady,
     authLoading,
     syncNotice,
+    desktopDataDir,
     handleLogin,
     handleLogout,
     allBooks,

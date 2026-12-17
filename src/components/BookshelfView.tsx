@@ -56,6 +56,7 @@ interface BookshelfViewProps {
     }[];
   }) => Promise<{ bookId: string; chapterId: string }>;
   onDeleteCustomBook: (bookId: string) => Promise<void>;
+  desktopDataDir?: string | null;
 }
 
 const COVER_PALETTES: Record<
@@ -103,6 +104,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onOpenMindMapForBook,
   onAddCustomBook,
   onDeleteCustomBook,
+  desktopDataDir,
 }) => {
   const [filter, setFilter] = useState<'all' | 'classic' | 'custom'>('all');
   const [search, setSearch] = useState('');
@@ -330,6 +332,11 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           <p className="text-xs text-slate-500 dark:text-slate-400">
             在藏 {books.length} 部典籍 · 累计 {annotations.length} 条批注 · 支持导入 EPUB、TXT、Markdown 电子书
           </p>
+          {desktopDataDir && (
+            <p className="text-[11px] text-slate-400 dark:text-slate-500 font-mono-num break-all">
+              独立数据目录：{desktopDataDir}（升级版本时直接复制此 data 文件夹即可迁移全部书籍与批注）
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-2.5">
