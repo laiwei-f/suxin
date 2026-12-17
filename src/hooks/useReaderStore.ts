@@ -1,0 +1,1164 @@
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  signInWithGoogle,
+  signOutUser,
+  testFirestoreConnection,
+} from '../lib/firebase';
+import {
+  loadLocalCustomBooks,
+  removeLocalCustomBook,
+  saveLocalCustomBook,
+} from '../lib/localBookDb';
+import { isTauriRuntime } from '../lib/apiClient';
+import { BUILTIN_BOOKS, DEFAULT_STARTER_ANNOTATIONS } from '../data/books';
+import {
+  AiHistoryEntry,
+  AiMode,
+  AnnotationItem,
+  BookData,
+  BookFormat,
+  BookmarkItem,
+  ChapterData,
+  EntityCalendar,
+  EntityCategory,
+  EntityDomainMode,
+  HighlightColor,
+  ReaderPreferences,
+  UserEntityMark,
+} from '../types/reader';
+import {
+  normalizeCalendar,
+  normalizeDomainMode,
+} from '../lib/entityUtils';
+
+const LS_KEYS = {
+  annotations: 'suxin_annotations_v1',
+  bookmarks: 'suxin_bookmarks_v1',
+  entityMarks: 'suxin_entity_marks_v1',
+  aiHistory: 'suxin_ai_history_v1',
+  prefs: 'suxin_prefs_v1',
+};
+
+const DEFAULT_PREFS: ReaderPreferences = {
+  fontSize: 'md',
+  showTranslation: true,
+  showInlineNotes: true,
+  paperTheme: 'clean',
+};
+
+function toSlugId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 80);
+}
+
+function sanitizeSlug(val: string): string {
+  return val.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 80) || 'item';
+}
+
+function tsToMs(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === 'number') return val;
+  return Date.now();
+}
+
+function readLocal<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function useReaderStore() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
+  const [annotations, setAnnotations] = useState<AnnotationItem[]>(() =>
+    readLocal<AnnotationItem[]>(LS_KEYS.annotations, DEFAULT_STARTER_ANNOTATIONS)
+  );
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() =>
+    readLocal<BookmarkItem[]>(LS_KEYS.bookmarks, [])
+  );
+  const [entityMarks, setEntityMarks] = useState<UserEntityMark[]>(() =>
+    readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, [])
+  );
+  const [customBooks, setCustomBooks] = useState<BookData[]>([]);
+  const [aiHistory, setAiHistory] = useState<AiHistoryEntry[]>(() =>
+    readLocal<AiHistoryEntry[]>(LS_KEYS.aiHistory, [])
+  );
+  const [prefs, setPrefs] = useState<ReaderPreferences>(() =>
+    readLocal<ReaderPreferences>(LS_KEYS.prefs, DEFAULT_PREFS)
+  );
+
+  // Sync dark class to <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (prefs.paperTheme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem(LS_KEYS.prefs, JSON.stringify(prefs));
+    } catch {
+      // ignore
+    }
+  }, [prefs]);
+
+  useEffect(() => {
+    if (!user) {
+      try {
+        localStorage.setItem(LS_KEYS.annotations, JSON.stringify(annotations));
+      } catch {
+        // ignore
+      }
+    }
+  }, [annotations, user]);
+
+  useEffect(() => {
+    if (!user) {
+      try {
+        localStorage.setItem(LS_KEYS.bookmarks, JSON.stringify(bookmarks));
+      } catch {
+        // ignore
+      }
+    }
+  }, [bookmarks, user]);
+
+  useEffect(() => {
+    if (!user) {
+      try {
+        localStorage.setItem(LS_KEYS.entityMarks, JSON.stringify(entityMarks));
+      } catch {
+        // ignore
+      }
+    }
+  }, [entityMarks, user]);
+
+  useEffect(() => {
+    if (!user) {
+      try {
+        localStorage.setItem(LS_KEYS.aiHistory, JSON.stringify(aiHistory));
+      } catch {
+        // ignore
+      }
+    }
+  }, [aiHistory, user]);
+
+  // Boot connection test + auth subscription
+  useEffect(() => {
+    testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Load Firestore or Local IndexedDB data
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!authReady) return;
+
+    if (!uid) {
+      setAnnotations(readLocal<AnnotationItem[]>(LS_KEYS.annotations, DEFAULT_STARTER_ANNOTATIONS));
+      setBookmarks(readLocal<BookmarkItem[]>(LS_KEYS.bookmarks, []));
+      setEntityMarks(readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, []));
+      setAiHistory(readLocal<AiHistoryEntry[]>(LS_KEYS.aiHistory, []));
+      loadLocalCustomBooks().then((loaded) => setCustomBooks(loaded));
+      return;
+    }
+
+    const annQ = query(collection(db, 'annotations'), where('ownerId', '==', uid), limit(150));
+    const unsubAnn = onSnapshot(
+      annQ,
+      (snap) => {
+        const items: AnnotationItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || uid),
+            bookId: String(data.bookId || ''),
+            chapterId: String(data.chapterId || ''),
+            paragraphId: String(data.paragraphId || ''),
+            quote: String(data.quote || ''),
+            note: String(data.note || ''),
+            color: (data.color as HighlightColor) || 'amber',
+            tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        items.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+        setAnnotations(items);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'annotations');
+      }
+    );
+
+    const bmQ = query(collection(db, 'bookmarks'), where('ownerId', '==', uid), limit(150));
+    const unsubBm = onSnapshot(
+      bmQ,
+      (snap) => {
+        const items: BookmarkItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || uid),
+            bookId: String(data.bookId || ''),
+            chapterId: String(data.chapterId || ''),
+            paragraphId: String(data.paragraphId || ''),
+            isStarred: Boolean(data.isStarred),
+            customTags: Array.isArray(data.customTags) ? data.customTags.map(String) : [],
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setBookmarks(items);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'bookmarks');
+      }
+    );
+
+    const aiQ = query(collection(db, 'aiHistory'), where('ownerId', '==', uid), limit(50));
+    const unsubAi = onSnapshot(
+      aiQ,
+      (snap) => {
+        const items: AiHistoryEntry[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || uid),
+            bookId: String(data.bookId || ''),
+            chapterId: String(data.chapterId || ''),
+            mode: (data.mode as AiMode) || 'assistant',
+            question: String(data.question || ''),
+            answer: String(data.answer || ''),
+            createdAtMs: tsToMs(data.createdAt),
+          };
+        });
+        items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setAiHistory(items);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'aiHistory');
+      }
+    );
+
+    const entQ = query(collection(db, 'entityMarks'), where('ownerId', '==', uid), limit(150));
+    const unsubEnt = onSnapshot(
+      entQ,
+      (snap) => {
+        const items: UserEntityMark[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || uid),
+            bookId: String(data.bookId || ''),
+            chapterId: String(data.chapterId || ''),
+            paragraphId: String(data.paragraphId || ''),
+            category: data.category === 'place' ? 'place' : 'person',
+            domainMode: normalizeDomainMode(data.domainMode),
+            name: String(data.name || ''),
+            subLabel: String(data.subLabel || ''),
+            role: String(data.role || ''),
+            bio: String(data.bio || ''),
+            calendar: normalizeCalendar(data.calendar),
+            calendarDetail: String(data.calendarDetail || ''),
+            birthEra: String(data.birthEra || ''),
+            birthYear: String(data.birthYear || ''),
+            birthMonth: String(data.birthMonth || ''),
+            birthDay: String(data.birthDay || ''),
+            deathEra: String(data.deathEra || ''),
+            deathYear: String(data.deathYear || ''),
+            deathMonth: String(data.deathMonth || ''),
+            deathDay: String(data.deathDay || ''),
+            courtesyName: String(data.courtesyName || ''),
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        items.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+        setEntityMarks(items);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'entityMarks');
+      }
+    );
+
+    // Load custom books + chapters once (merge Firestore + full IndexedDB copy so large books never truncate)
+    (async () => {
+      const parseChNum = (id: string) => {
+        const m = id.match(/(\d+)$/);
+        return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+      };
+      const sortChapters = (chs: ChapterData[]) =>
+        [...chs].sort((a, b) => {
+          const na = parseChNum(a.id);
+          const nb = parseChNum(b.id);
+          if (na !== nb) return na - nb;
+          return a.id.localeCompare(b.id);
+        });
+
+      try {
+        const booksQ = query(collection(db, 'customBooks'), where('ownerId', '==', uid), limit(30));
+        const booksSnap = await getDocs(booksQ);
+        const loaded: BookData[] = [];
+        for (const bDoc of booksSnap.docs) {
+          const bData = bDoc.data();
+          const chQ = query(
+            collection(db, 'customBooks', bDoc.id, 'chapters'),
+            where('ownerId', '==', uid),
+            limit(500)
+          );
+          const chSnap = await getDocs(chQ);
+          const chapters: ChapterData[] = sortChapters(
+            chSnap.docs.map((cDoc) => {
+              const cData = cDoc.data();
+              return {
+                id: cDoc.id,
+                bookId: bDoc.id,
+                volumeId: 'custom-vol-1',
+                volumeTitle: String(cData.volumeTitle || '正文卷'),
+                sectionTitle: String(bData.title || '自定书目'),
+                chapterTitle: String(cData.chapterTitle || '正文'),
+                eraLabel: String(cData.eraLabel || '自定义导入'),
+                paragraphs: Array.isArray(cData.paragraphs) ? cData.paragraphs : [],
+                suggestedQuestions: ['本篇的核心主旨与脉络是什么？', '这段文本有哪些值得深究的细节？'],
+                isCustom: true,
+              };
+            })
+          );
+
+          loaded.push({
+            id: bDoc.id,
+            title: String(bData.title || '未命名'),
+            authorLine: `${bData.author || '自选录'} · ${bData.era || '自定书目'}`,
+            era: String(bData.era || '现代整理'),
+            description: String(bData.description || ''),
+            chapters,
+            entities: {},
+            inlineComments: {},
+            isCustom: true,
+            format: (String(bData.era || '').includes('EPUB')
+              ? 'epub'
+              : String(bData.era || '').includes('Markdown')
+                ? 'md'
+                : String(bData.era || '').includes('TXT')
+                  ? 'txt'
+                  : 'custom') as BookFormat,
+            coverTone: 'teal',
+          });
+        }
+        const localSaved = await loadLocalCustomBooks();
+        const localById = new Map(localSaved.map((b) => [b.id, b]));
+        const seenIds = new Set<string>();
+
+        const merged = loaded.map((b) => {
+          seenIds.add(b.id);
+          const localMatch = localById.get(b.id);
+          if (!localMatch) return b;
+
+          // If IndexedDB holds more chapters (e.g. >200 chapters novel) or richer paragraphs/images, preserve all of them
+          const cloudById = new Map(b.chapters.map((c) => [c.id, c]));
+          const baseChapters =
+            localMatch.chapters.length >= b.chapters.length ? localMatch.chapters : b.chapters;
+          const localChById = new Map(localMatch.chapters.map((c) => [c.id, c]));
+
+          return {
+            ...b,
+            coverImage: localMatch.coverImage || b.coverImage,
+            coverAssetId: localMatch.coverAssetId || b.coverAssetId,
+            chapters: sortChapters(
+              baseChapters.map((ch) => {
+                const lCh = localChById.get(ch.id);
+                const cCh = cloudById.get(ch.id);
+                const sourceCh =
+                  lCh && (!cCh || lCh.paragraphs.length >= cCh.paragraphs.length) ? lCh : cCh || ch;
+                return {
+                  ...sourceCh,
+                  paragraphs: sourceCh.paragraphs.map((p, idx) => ({
+                    ...p,
+                    images: lCh?.paragraphs[idx]?.images || p.images,
+                  })),
+                };
+              })
+            ),
+          };
+        });
+
+        for (const lb of localSaved) {
+          if (!seenIds.has(lb.id)) {
+            merged.push(lb);
+          }
+        }
+
+        setCustomBooks(merged);
+      } catch (err) {
+        const localSaved = await loadLocalCustomBooks();
+        if (localSaved.length > 0) setCustomBooks(localSaved);
+        handleFirestoreError(err, OperationType.LIST, 'customBooks');
+      }
+    })();
+
+    return () => {
+      unsubAnn();
+      unsubBm();
+      unsubAi();
+      unsubEnt();
+    };
+  }, [authReady, user?.uid]);
+
+  const handleLogin = useCallback(async () => {
+    setAuthLoading(true);
+    try {
+      await signInWithGoogle();
+      setSyncNotice('已开启云端账号同步');
+      setTimeout(() => setSyncNotice(null), 3000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '登录已取消';
+      if (isTauriRuntime() && (msg.includes('unauthorized-domain') || msg.includes('operation-not-supported'))) {
+        setSyncNotice('桌面客户端当前以本地离线书库运行，数据将直接保存于本机');
+      } else {
+        setSyncNotice(msg.includes('popup-closed') ? '登录窗口已关闭' : `登录失败：${msg}`);
+      }
+      setTimeout(() => setSyncNotice(null), 4500);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await signOutUser();
+    setSyncNotice('已退出登录，切换为本地模式');
+    setTimeout(() => setSyncNotice(null), 3000);
+  }, []);
+
+  const updatePreferences = useCallback(
+    async (patch: Partial<ReaderPreferences>) => {
+      const next = { ...prefs, ...patch };
+      setPrefs(next);
+      if (user?.uid) {
+        const path = `users/${user.uid}`;
+        try {
+          await setDoc(
+            doc(db, 'users', user.uid),
+            {
+              uid: user.uid,
+              displayName: (user.displayName || '读者').slice(0, 100),
+              fontSize: next.fontSize,
+              showTranslation: next.showTranslation,
+              showInlineNotes: next.showInlineNotes,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, path);
+        }
+      }
+    },
+    [prefs, user]
+  );
+
+  const addAnnotation = useCallback(
+    async (input: {
+      bookId: string;
+      chapterId: string;
+      paragraphId: string;
+      quote: string;
+      note: string;
+      color: HighlightColor;
+      tags: string[];
+    }) => {
+      const id = toSlugId('ann');
+      const cleanTags = input.tags
+        .map((t) => t.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 8);
+      const cleanQuote = input.quote.trim().slice(0, 1000);
+      const cleanNote = input.note.trim().slice(0, 4000);
+
+      if (!user?.uid) {
+        const now = Date.now();
+        const item: AnnotationItem = {
+          id,
+          ownerId: 'guest',
+          bookId: sanitizeSlug(input.bookId),
+          chapterId: sanitizeSlug(input.chapterId),
+          paragraphId: sanitizeSlug(input.paragraphId),
+          quote: cleanQuote,
+          note: cleanNote,
+          color: input.color,
+          tags: cleanTags,
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        setAnnotations((prev) => [item, ...prev]);
+        return;
+      }
+
+      const path = `annotations/${id}`;
+      try {
+        await setDoc(doc(db, 'annotations', id), {
+          ownerId: user.uid,
+          bookId: sanitizeSlug(input.bookId),
+          chapterId: sanitizeSlug(input.chapterId),
+          paragraphId: sanitizeSlug(input.paragraphId),
+          quote: cleanQuote,
+          note: cleanNote,
+          color: input.color,
+          tags: cleanTags,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [user]
+  );
+
+  const updateAnnotation = useCallback(
+    async (
+      id: string,
+      patch: { quote: string; note: string; color: HighlightColor; tags: string[] }
+    ) => {
+      const cleanTags = patch.tags
+        .map((t) => t.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 8);
+      const cleanQuote = patch.quote.trim().slice(0, 1000);
+      const cleanNote = patch.note.trim().slice(0, 4000);
+
+      if (!user?.uid) {
+        setAnnotations((prev) =>
+          prev.map((a) =>
+            a.id === id
+              ? { ...a, quote: cleanQuote, note: cleanNote, color: patch.color, tags: cleanTags, updatedAtMs: Date.now() }
+              : a
+          )
+        );
+        return;
+      }
+
+      const path = `annotations/${id}`;
+      try {
+        await updateDoc(doc(db, 'annotations', id), {
+          quote: cleanQuote,
+          note: cleanNote,
+          color: patch.color,
+          tags: cleanTags,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [user]
+  );
+
+  const deleteAnnotation = useCallback(
+    async (id: string) => {
+      if (!user?.uid) {
+        setAnnotations((prev) => prev.filter((a) => a.id !== id));
+        return;
+      }
+      const path = `annotations/${id}`;
+      try {
+        await deleteDoc(doc(db, 'annotations', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [user]
+  );
+
+  const upsertBookmark = useCallback(
+    async (
+      bookId: string,
+      chapterId: string,
+      paragraphId: string,
+      updater: (existing?: BookmarkItem) => { isStarred: boolean; customTags: string[] }
+    ) => {
+      const sBook = sanitizeSlug(bookId);
+      const sChap = sanitizeSlug(chapterId);
+      const sPara = sanitizeSlug(paragraphId);
+      const existing = bookmarks.find(
+        (b) => b.bookId === sBook && b.chapterId === sChap && b.paragraphId === sPara
+      );
+      const nextValues = updater(existing);
+      const cleanTags = nextValues.customTags
+        .map((t) => t.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 8);
+
+      const docId = existing?.id || `${sBook}__${sChap}__${sPara}`.slice(0, 120);
+
+      if (!user?.uid) {
+        const now = Date.now();
+        setBookmarks((prev) => {
+          const rest = prev.filter((b) => b.id !== docId);
+          if (!nextValues.isStarred && cleanTags.length === 0) return rest;
+          return [
+            {
+              id: docId,
+              ownerId: 'guest',
+              bookId: sBook,
+              chapterId: sChap,
+              paragraphId: sPara,
+              isStarred: nextValues.isStarred,
+              customTags: cleanTags,
+              createdAtMs: existing?.createdAtMs || now,
+              updatedAtMs: now,
+            },
+            ...rest,
+          ];
+        });
+        return;
+      }
+
+      const path = `bookmarks/${docId}`;
+      try {
+        if (existing) {
+          await updateDoc(doc(db, 'bookmarks', docId), {
+            isStarred: nextValues.isStarred,
+            customTags: cleanTags,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(doc(db, 'bookmarks', docId), {
+            ownerId: user.uid,
+            bookId: sBook,
+            chapterId: sChap,
+            paragraphId: sPara,
+            isStarred: nextValues.isStarred,
+            customTags: cleanTags,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [bookmarks, user]
+  );
+
+  const addEntityMark = useCallback(
+    async (input: {
+      bookId: string;
+      chapterId: string;
+      paragraphId: string;
+      category: EntityCategory;
+      domainMode?: EntityDomainMode;
+      name: string;
+      subLabel: string;
+      role: string;
+      bio: string;
+      calendar?: EntityCalendar;
+      calendarDetail?: string;
+      birthEra?: string;
+      birthYear?: string;
+      birthMonth?: string;
+      birthDay?: string;
+      deathEra?: string;
+      deathYear?: string;
+      deathMonth?: string;
+      deathDay?: string;
+      courtesyName?: string;
+    }) => {
+      const cleanName = input.name.trim().slice(0, 80);
+      if (!cleanName) return;
+      const cleanDomainMode = normalizeDomainMode(input.domainMode);
+      const cleanCalendar = input.category === 'person' ? normalizeCalendar(input.calendar) : '';
+      const cleanCalendarDetail = input.category === 'person' ? (input.calendarDetail || '').trim().slice(0, 40) : '';
+      const cleanBirthEra = input.category === 'person' ? (input.birthEra || '').trim().slice(0, 40) : '';
+      const cleanBirthYear = input.category === 'person' ? (input.birthYear || '').trim().slice(0, 24) : '';
+      const cleanBirthMonth = input.category === 'person' ? (input.birthMonth || '').trim().slice(0, 16) : '';
+      const cleanBirthDay = input.category === 'person' ? (input.birthDay || '').trim().slice(0, 16) : '';
+      const cleanDeathEra = input.category === 'person' ? (input.deathEra || '').trim().slice(0, 40) : '';
+      const cleanDeathYear = input.category === 'person' ? (input.deathYear || '').trim().slice(0, 24) : '';
+      const cleanDeathMonth = input.category === 'person' ? (input.deathMonth || '').trim().slice(0, 16) : '';
+      const cleanDeathDay = input.category === 'person' ? (input.deathDay || '').trim().slice(0, 16) : '';
+      const cleanCourtesyName = input.category === 'person' ? (input.courtesyName || '').trim().slice(0, 60) : '';
+      const cleanSubLabel = input.subLabel.trim().slice(0, 60);
+      const cleanRole = input.role.trim().slice(0, 120);
+      const cleanBio = input.bio.trim().slice(0, 3000);
+      const id = toSlugId('ent');
+
+      if (!user?.uid) {
+        const now = Date.now();
+        const item: UserEntityMark = {
+          id,
+          ownerId: 'guest',
+          bookId: sanitizeSlug(input.bookId),
+          chapterId: sanitizeSlug(input.chapterId),
+          paragraphId: sanitizeSlug(input.paragraphId),
+          category: input.category,
+          domainMode: cleanDomainMode,
+          name: cleanName,
+          subLabel: cleanSubLabel,
+          role: cleanRole,
+          bio: cleanBio,
+          calendar: cleanCalendar,
+          calendarDetail: cleanCalendarDetail,
+          birthEra: cleanBirthEra,
+          birthYear: cleanBirthYear,
+          birthMonth: cleanBirthMonth,
+          birthDay: cleanBirthDay,
+          deathEra: cleanDeathEra,
+          deathYear: cleanDeathYear,
+          deathMonth: cleanDeathMonth,
+          deathDay: cleanDeathDay,
+          courtesyName: cleanCourtesyName,
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        setEntityMarks((prev) => [item, ...prev]);
+        return;
+      }
+
+      const path = `entityMarks/${id}`;
+      try {
+        await setDoc(doc(db, 'entityMarks', id), {
+          ownerId: user.uid,
+          bookId: sanitizeSlug(input.bookId),
+          chapterId: sanitizeSlug(input.chapterId),
+          paragraphId: sanitizeSlug(input.paragraphId),
+          category: input.category,
+          domainMode: cleanDomainMode,
+          name: cleanName,
+          subLabel: cleanSubLabel,
+          role: cleanRole,
+          bio: cleanBio,
+          calendar: cleanCalendar,
+          calendarDetail: cleanCalendarDetail,
+          birthEra: cleanBirthEra,
+          birthYear: cleanBirthYear,
+          birthMonth: cleanBirthMonth,
+          birthDay: cleanBirthDay,
+          deathEra: cleanDeathEra,
+          deathYear: cleanDeathYear,
+          deathMonth: cleanDeathMonth,
+          deathDay: cleanDeathDay,
+          courtesyName: cleanCourtesyName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [user]
+  );
+
+  const updateEntityMark = useCallback(
+    async (
+      id: string,
+      patch: {
+        category: EntityCategory;
+        domainMode?: EntityDomainMode;
+        name: string;
+        subLabel: string;
+        role: string;
+        bio: string;
+        calendar?: EntityCalendar;
+        calendarDetail?: string;
+        birthEra?: string;
+        birthYear?: string;
+        birthMonth?: string;
+        birthDay?: string;
+        deathEra?: string;
+        deathYear?: string;
+        deathMonth?: string;
+        deathDay?: string;
+        courtesyName?: string;
+      }
+    ) => {
+      const cleanName = patch.name.trim().slice(0, 80);
+      if (!cleanName) return;
+      const cleanDomainMode = normalizeDomainMode(patch.domainMode);
+      const cleanCalendar = patch.category === 'person' ? normalizeCalendar(patch.calendar) : '';
+      const cleanCalendarDetail = patch.category === 'person' ? (patch.calendarDetail || '').trim().slice(0, 40) : '';
+      const cleanBirthEra = patch.category === 'person' ? (patch.birthEra || '').trim().slice(0, 40) : '';
+      const cleanBirthYear = patch.category === 'person' ? (patch.birthYear || '').trim().slice(0, 24) : '';
+      const cleanBirthMonth = patch.category === 'person' ? (patch.birthMonth || '').trim().slice(0, 16) : '';
+      const cleanBirthDay = patch.category === 'person' ? (patch.birthDay || '').trim().slice(0, 16) : '';
+      const cleanDeathEra = patch.category === 'person' ? (patch.deathEra || '').trim().slice(0, 40) : '';
+      const cleanDeathYear = patch.category === 'person' ? (patch.deathYear || '').trim().slice(0, 24) : '';
+      const cleanDeathMonth = patch.category === 'person' ? (patch.deathMonth || '').trim().slice(0, 16) : '';
+      const cleanDeathDay = patch.category === 'person' ? (patch.deathDay || '').trim().slice(0, 16) : '';
+      const cleanCourtesyName = patch.category === 'person' ? (patch.courtesyName || '').trim().slice(0, 60) : '';
+      const cleanSubLabel = patch.subLabel.trim().slice(0, 60);
+      const cleanRole = patch.role.trim().slice(0, 120);
+      const cleanBio = patch.bio.trim().slice(0, 3000);
+
+      if (!user?.uid) {
+        setEntityMarks((prev) =>
+          prev.map((m) =>
+            m.id === id
+              ? {
+                  ...m,
+                  category: patch.category,
+                  domainMode: cleanDomainMode,
+                  name: cleanName,
+                  subLabel: cleanSubLabel,
+                  role: cleanRole,
+                  bio: cleanBio,
+                  calendar: cleanCalendar,
+                  calendarDetail: cleanCalendarDetail,
+                  birthEra: cleanBirthEra,
+                  birthYear: cleanBirthYear,
+                  birthMonth: cleanBirthMonth,
+                  birthDay: cleanBirthDay,
+                  deathEra: cleanDeathEra,
+                  deathYear: cleanDeathYear,
+                  deathMonth: cleanDeathMonth,
+                  deathDay: cleanDeathDay,
+                  courtesyName: cleanCourtesyName,
+                  updatedAtMs: Date.now(),
+                }
+              : m
+          )
+        );
+        return;
+      }
+
+      const path = `entityMarks/${id}`;
+      try {
+        await updateDoc(doc(db, 'entityMarks', id), {
+          category: patch.category,
+          domainMode: cleanDomainMode,
+          name: cleanName,
+          subLabel: cleanSubLabel,
+          role: cleanRole,
+          bio: cleanBio,
+          calendar: cleanCalendar,
+          calendarDetail: cleanCalendarDetail,
+          birthEra: cleanBirthEra,
+          birthYear: cleanBirthYear,
+          birthMonth: cleanBirthMonth,
+          birthDay: cleanBirthDay,
+          deathEra: cleanDeathEra,
+          deathYear: cleanDeathYear,
+          deathMonth: cleanDeathMonth,
+          deathDay: cleanDeathDay,
+          courtesyName: cleanCourtesyName,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [user]
+  );
+
+  const deleteEntityMark = useCallback(
+    async (id: string) => {
+      if (!user?.uid) {
+        setEntityMarks((prev) => prev.filter((m) => m.id !== id));
+        return;
+      }
+      const path = `entityMarks/${id}`;
+      try {
+        await deleteDoc(doc(db, 'entityMarks', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [user]
+  );
+
+  const addCustomBook = useCallback(
+    async (input: {
+      title: string;
+      author: string;
+      era: string;
+      description: string;
+      format?: BookFormat;
+      coverImage?: string;
+      coverAssetId?: string;
+      assetBlobs?: Record<string, Blob>;
+      chapters: {
+        volumeTitle?: string;
+        chapterTitle: string;
+        eraLabel?: string;
+        paragraphs: {
+          original: string;
+          translation: string;
+          tags: string[];
+          scholarNote?: string;
+          images?: { src: string; alt?: string; assetId?: string }[];
+        }[];
+      }[];
+    }): Promise<{ bookId: string; chapterId: string }> => {
+      const bookId = toSlugId('book');
+      const tones: BookData['coverTone'][] = ['teal', 'plum', 'cobalt', 'sage', 'amber'];
+      const coverTone = tones[customBooks.length % tones.length];
+
+      const formattedChapters: ChapterData[] = input.chapters.slice(0, 3000).map((ch, cIdx) => {
+        const chId = `ch_${String(cIdx + 1).padStart(5, '0')}`;
+        const formattedParagraphs = ch.paragraphs.slice(0, 1000).map((p, pIdx) => ({
+          id: `cp_${cIdx + 1}_${pIdx + 1}`,
+          indexLabel: `${cIdx + 1}.${pIdx + 1}`,
+          originalText: p.original.slice(0, 3000),
+          translation: p.translation.slice(0, 3000),
+          editionLabel: input.format === 'epub' ? 'EPUB' : input.format === 'txt' ? 'TXT' : '自导本',
+          topicTags: p.tags.map((t) => t.slice(0, 24)).slice(0, 4),
+          images: p.images,
+          scholarNotes: p.scholarNote
+            ? [
+                {
+                  id: `csn_${cIdx + 1}_${pIdx + 1}`,
+                  source: '导读提示',
+                  author: '精读助手',
+                  title: 'AI 伴读提要',
+                  content: p.scholarNote.slice(0, 1200),
+                },
+              ]
+            : undefined,
+        }));
+
+        return {
+          id: chId,
+          bookId,
+          volumeId: `${bookId}-v1`,
+          volumeTitle: (ch.volumeTitle || '正文卷').slice(0, 100),
+          sectionTitle: input.title.slice(0, 100),
+          chapterTitle: (ch.chapterTitle || `第 ${cIdx + 1} 节`).slice(0, 120),
+          eraLabel: (ch.eraLabel || input.era || '自导文献').slice(0, 80),
+          paragraphs: formattedParagraphs,
+          suggestedQuestions: [
+            `《${input.title} · ${ch.chapterTitle}》的核心主旨是什么？`,
+            '请结合上下文梳理本节的重点脉络与金句。',
+          ],
+          isCustom: true,
+        };
+      });
+
+      const newBook: BookData = {
+        id: bookId,
+        title: input.title.slice(0, 120),
+        authorLine: `${input.author.slice(0, 80) || '自选辑录'} · ${input.era.slice(0, 40) || '个人书架'}`,
+        era: input.era.slice(0, 60) || '自定书目',
+        description: input.description.slice(0, 500) || '个人书架导入精读文献。',
+        entities: {},
+        inlineComments: {},
+        isCustom: true,
+        format: input.format || 'custom',
+        coverTone,
+        coverImage: input.coverImage,
+        coverAssetId: input.coverAssetId,
+        chapters: formattedChapters,
+      };
+
+      const firstChapterId = formattedChapters[0]?.id || 'ch_00001';
+
+      // Always store complete book (chunked chapters + deduplicated EPUB Blobs) in IndexedDB
+      await saveLocalCustomBook(newBook, input.assetBlobs);
+
+      if (!user?.uid) {
+        setCustomBooks((prev) => [newBook, ...prev]);
+        return { bookId, chapterId: firstChapterId };
+      }
+
+      const bookPath = `customBooks/${bookId}`;
+      try {
+        await setDoc(doc(db, 'customBooks', bookId), {
+          ownerId: user.uid,
+          title: newBook.title,
+          author: input.author.slice(0, 100) || '自选录',
+          era: newBook.era,
+          description: newBook.description,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        // Sync up to 200 chapters to Firestore in compact batches (staying under 1MB doc limit & write quota)
+        const cloudChapters = formattedChapters.slice(0, 200);
+        const BATCH_SIZE = 20;
+        for (let i = 0; i < cloudChapters.length; i += BATCH_SIZE) {
+          const batch = writeBatch(db);
+          const slice = cloudChapters.slice(i, i + BATCH_SIZE);
+          for (const ch of slice) {
+            const rawCloudParas = ch.paragraphs.slice(0, 500).map((p) => {
+              const clean: Record<string, unknown> = {
+                id: p.id,
+                indexLabel: p.indexLabel,
+                originalText: p.originalText,
+                translation: p.translation,
+                editionLabel: p.editionLabel,
+                topicTags: p.topicTags,
+              };
+              if (p.scholarNotes && p.scholarNotes.length > 0) {
+                clean.scholarNotes = p.scholarNotes;
+              }
+              return clean;
+            });
+
+            // Guard against 1MB Firestore document limit on unusually dense chapters
+            let boundedParas = rawCloudParas;
+            while (boundedParas.length > 1 && JSON.stringify(boundedParas).length > 650_000) {
+              boundedParas = boundedParas.slice(0, Math.floor(boundedParas.length * 0.75));
+            }
+
+            batch.set(doc(db, 'customBooks', bookId, 'chapters', ch.id), {
+              ownerId: user.uid,
+              bookId,
+              volumeTitle: ch.volumeTitle,
+              chapterTitle: ch.chapterTitle,
+              eraLabel: ch.eraLabel,
+              paragraphs: boundedParas,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+
+        if (formattedChapters.length > 200) {
+          setSyncNotice(
+            `已完整导入全书 ${formattedChapters.length} 节至本地书库（云端同步前 200 节）`
+          );
+          window.setTimeout(() => setSyncNotice(null), 5000);
+        }
+        setCustomBooks((prev) => [newBook, ...prev]);
+        return { bookId, chapterId: firstChapterId };
+      } catch (err) {
+        // Local IndexedDB copy is already safely stored; keep book usable locally even if cloud write fails
+        console.warn('Cloud sync partial/failed for custom book:', bookPath, err);
+        setSyncNotice('全书已完整保存至本地书库，云端同步未全部完成');
+        window.setTimeout(() => setSyncNotice(null), 5000);
+        setCustomBooks((prev) => [newBook, ...prev]);
+        return { bookId, chapterId: firstChapterId };
+      }
+    },
+    [customBooks.length, user]
+  );
+
+  const deleteCustomBook = useCallback(
+    async (bookId: string) => {
+      const target = customBooks.find((b) => b.id === bookId);
+      setCustomBooks((prev) => prev.filter((b) => b.id !== bookId));
+      await removeLocalCustomBook(bookId);
+      if (!user?.uid || !target) return;
+      try {
+        const cloudChs = target.chapters.slice(0, 500);
+        for (let i = 0; i < cloudChs.length; i += 250) {
+          const batch = writeBatch(db);
+          for (const ch of cloudChs.slice(i, i + 250)) {
+            batch.delete(doc(db, 'customBooks', bookId, 'chapters', ch.id));
+          }
+          await batch.commit();
+        }
+        await deleteDoc(doc(db, 'customBooks', bookId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `customBooks/${bookId}`);
+      }
+    },
+    [customBooks, user]
+  );
+
+  const saveAiHistory = useCallback(
+    async (entry: {
+      bookId: string;
+      chapterId: string;
+      mode: AiMode;
+      question: string;
+      answer: string;
+    }) => {
+      const id = toSlugId('ai');
+      const cleanQ = entry.question.trim().slice(0, 1000);
+      const cleanA = entry.answer.trim().slice(0, 12000);
+
+      if (!user?.uid) {
+        setAiHistory((prev) => [
+          {
+            id,
+            ownerId: 'guest',
+            bookId: sanitizeSlug(entry.bookId),
+            chapterId: sanitizeSlug(entry.chapterId),
+            mode: entry.mode,
+            question: cleanQ,
+            answer: cleanA,
+            createdAtMs: Date.now(),
+          },
+          ...prev.slice(0, 29),
+        ]);
+        return;
+      }
+
+      const path = `aiHistory/${id}`;
+      try {
+        await setDoc(doc(db, 'aiHistory', id), {
+          ownerId: user.uid,
+          bookId: sanitizeSlug(entry.bookId),
+          chapterId: sanitizeSlug(entry.chapterId),
+          mode: entry.mode,
+          question: cleanQ,
+          answer: cleanA,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [user]
+  );
+
+  const allBooks: BookData[] = [...BUILTIN_BOOKS, ...customBooks];
+
+  return {
+    user,
+    authReady,
+    authLoading,
+    syncNotice,
+    handleLogin,
+    handleLogout,
+    allBooks,
+    customBooks,
+    annotations,
+    bookmarks,
+    entityMarks,
+    aiHistory,
+    prefs,
+    updatePreferences,
+    addAnnotation,
+    updateAnnotation,
+    deleteAnnotation,
+    upsertBookmark,
+    addEntityMark,
+    updateEntityMark,
+    deleteEntityMark,
+    addCustomBook,
+    deleteCustomBook,
+    saveAiHistory,
+  };
+}

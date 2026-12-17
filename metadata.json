@@ -1,0 +1,6 @@
+{
+  "name": "素心读鉴",
+  "description": "兼具古典文史韵味与现代交互体验的精读批注工作台，支持文白对照、名家辑注、划线批注、人物纪年考据与 AI 智囊研读。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

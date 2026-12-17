@@ -1,0 +1,493 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AssistantPanel } from './components/AssistantPanel';
+import { BookshelfView } from './components/BookshelfView';
+import { EntitiesHubView } from './components/EntitiesHubView';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { MindMapBoard } from './components/MindMapBoard';
+import {
+  EntitiesModal,
+  GlobalSearchModal,
+  ScholarsModal,
+} from './components/ReaderModals';
+import { ReadingCanvas } from './components/ReadingCanvas';
+import { ChronicleView } from './components/SecondaryViews';
+import { TocSidebar } from './components/TocSidebar';
+import { TopNav } from './components/TopNav';
+import { useReaderStore } from './hooks/useReaderStore';
+import { postAiJson } from './lib/apiClient';
+import { ActiveTab, AiMode, EntityCategory } from './types/reader';
+
+function ReaderWorkspace() {
+  const store = useReaderStore();
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('reader');
+  const [currentBookId, setCurrentBookId] = useState<string>('zizhi-tongjian');
+  const [currentChapterId, setCurrentChapterId] = useState<string>('zhou-weili-23');
+  const [focusedParagraphId, setFocusedParagraphId] = useState<string | null>(null);
+  const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
+  const [focusedEntityTarget, setFocusedEntityTarget] = useState<{
+    id: string;
+    name: string;
+    category: EntityCategory;
+  } | null>(null);
+  const [mindMapBookId, setMindMapBookId] = useState<string>('zizhi-tongjian');
+
+  const [tocOpen, setTocOpen] = useState(true);
+  const [assistantOpen, setAssistantOpen] = useState(true);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [scholarsModalOpen, setScholarsModalOpen] = useState(false);
+  const [entitiesModalOpen, setEntitiesModalOpen] = useState(false);
+
+  // AI Assistant state
+  const [aiMode, setAiMode] = useState<AiMode>('assistant');
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiAnswer, setAiAnswer] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const currentBook = useMemo(
+    () => store.allBooks.find((b) => b.id === currentBookId) || store.allBooks[0],
+    [store.allBooks, currentBookId]
+  );
+
+  const currentChapter = useMemo(
+    () =>
+      currentBook?.chapters.find((c) => c.id === currentChapterId) ||
+      currentBook?.chapters[0],
+    [currentBook, currentChapterId]
+  );
+
+  const annotationCountsByChapter = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const ann of store.annotations) {
+      counts[ann.chapterId] = (counts[ann.chapterId] || 0) + 1;
+    }
+    return counts;
+  }, [store.annotations]);
+
+  const totalEntityCount = useMemo(() => {
+    const builtIn = store.allBooks.reduce(
+      (sum, b) => sum + Object.keys(b.entities).length,
+      0
+    );
+    return store.entityMarks.length + builtIn;
+  }, [store.allBooks, store.entityMarks.length]);
+
+  const handleSelectChapter = useCallback((bookId: string, chapterId: string) => {
+    setCurrentBookId(bookId);
+    setCurrentChapterId(chapterId);
+    setMindMapBookId(bookId);
+    setFocusedParagraphId(null);
+    setFocusedAnnotationId(null);
+    setFocusedEntityTarget(null);
+    setActiveTab('reader');
+    setAiAnswer(null);
+    setAiError(null);
+  }, []);
+
+  const handleJumpToParagraph = useCallback(
+    (
+      bookId: string,
+      chapterId: string,
+      paragraphId: string,
+      annotationId?: string,
+      entityTarget?: { id: string; name: string; category: EntityCategory }
+    ) => {
+      setCurrentBookId(bookId);
+      setCurrentChapterId(chapterId);
+      setMindMapBookId(bookId);
+      setFocusedParagraphId(paragraphId);
+      setFocusedAnnotationId(annotationId || null);
+      setFocusedEntityTarget(entityTarget || null);
+      setActiveTab('reader');
+    },
+    []
+  );
+
+  const handleOpenMindMapForBook = useCallback((bookId: string) => {
+    setMindMapBookId(bookId);
+    setActiveTab('mindmap');
+  }, []);
+
+  const handleAskAi = useCallback(
+    async (questionOverride?: string, modeOverride?: AiMode) => {
+      if (!currentBook || !currentChapter) return;
+      const q = (questionOverride ?? aiPrompt).trim();
+      if (!q) return;
+
+      const mode = modeOverride ?? aiMode;
+      setAssistantOpen(true);
+      setAiLoading(true);
+      setAiError(null);
+
+      try {
+        const contextText = currentChapter.paragraphs
+          .map((p) => `[${p.indexLabel}] ${p.originalText}\n译：${p.translation}`)
+          .join('\n\n');
+
+        const data = await postAiJson<{ answer: string }>('/api/ai/ask', {
+          question: q,
+          mode,
+          bookTitle: currentBook.title,
+          chapterTitle: currentChapter.chapterTitle,
+          contextText,
+        });
+        setAiAnswer(data.answer);
+        await store.saveAiHistory({
+          bookId: currentBook.id,
+          chapterId: currentChapter.id,
+          mode,
+          question: q,
+          answer: data.answer,
+        });
+      } catch (err) {
+        setAiError(err instanceof Error ? err.message : '请求异常，请重试');
+      } finally {
+        setAiLoading(false);
+      }
+    },
+    [aiMode, aiPrompt, currentBook, currentChapter, store]
+  );
+
+  const handleAnalyzePassage = useCallback(
+    async (passageText: string, focus: 'deep' | 'dilemma' | 'glossary' = 'deep') => {
+      if (!currentBook || !currentChapter) return;
+      setAssistantOpen(true);
+      setAiLoading(true);
+      setAiError(null);
+      setAiPrompt(
+        focus === 'dilemma'
+          ? `推演《${currentChapter.chapterTitle}》关键历史抉择`
+          : focus === 'glossary'
+            ? `训诂词义与名物考据：${passageText.slice(0, 36)}…`
+            : `精读解析：${passageText.slice(0, 36)}…`
+      );
+
+      try {
+        const data = await postAiJson<{ result: string }>('/api/ai/analyze', {
+          passage: passageText,
+          bookTitle: currentBook.title,
+          chapterTitle: currentChapter.chapterTitle,
+          focus,
+        });
+        setAiAnswer(data.result);
+        await store.saveAiHistory({
+          bookId: currentBook.id,
+          chapterId: currentChapter.id,
+          mode: 'assistant',
+          question: `[${focus === 'dilemma' ? '思辨推演' : focus === 'glossary' ? '训诂词典' : '精读解析'}] ${passageText.slice(0, 60)}`,
+          answer: data.result,
+        });
+      } catch (err) {
+        setAiError(err instanceof Error ? err.message : '解析服务异常');
+      } finally {
+        setAiLoading(false);
+      }
+    },
+    [currentBook, currentChapter, store]
+  );
+
+  const handleRunChapterAnalysis = useCallback(
+    (focus: 'deep' | 'dilemma' | 'glossary') => {
+      if (!currentChapter) return;
+      const fullPassage = currentChapter.paragraphs
+        .map((p) => `${p.indexLabel} ${p.originalText}`)
+        .join('\n');
+      handleAnalyzePassage(fullPassage, focus);
+    },
+    [currentChapter, handleAnalyzePassage]
+  );
+
+  const handleSaveAnswerAsNote = useCallback(
+    async (question: string, answer: string) => {
+      if (!currentBook || !currentChapter) return;
+      const firstPara = currentChapter.paragraphs[0];
+      if (!firstPara) return;
+      await store.addAnnotation({
+        bookId: currentBook.id,
+        chapterId: currentChapter.id,
+        paragraphId: firstPara.id,
+        quote: question.slice(0, 120),
+        note: answer.slice(0, 3900),
+        color: 'blue',
+        tags: ['AI札记'],
+      });
+    },
+    [currentBook, currentChapter, store]
+  );
+
+  const handleExportChapterMarkdown = useCallback(() => {
+    if (!currentBook || !currentChapter) return;
+    const chAnns = store.annotations.filter(
+      (a) => a.bookId === currentBook.id && a.chapterId === currentChapter.id
+    );
+    const lines = [
+      `# ${currentBook.title} · ${currentChapter.chapterTitle}`,
+      `> ${currentBook.authorLine} · 〔${currentChapter.eraLabel}〕`,
+      '',
+    ];
+
+    for (const p of currentChapter.paragraphs) {
+      lines.push(`### ${p.indexLabel}`);
+      lines.push(`**原文**：${p.originalText}`);
+      lines.push(`**译文**：${p.translation}`);
+      const pAnns = chAnns.filter((a) => a.paragraphId === p.id);
+      if (pAnns.length > 0) {
+        lines.push('\n**个人批注**：');
+        for (const a of pAnns) {
+          lines.push(`- 「${a.quote}」：${a.note || '（重点划线）'}`);
+        }
+      }
+      lines.push('');
+    }
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${currentBook.title}_${currentChapter.chapterTitle}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }, [currentBook, currentChapter, store.annotations]);
+
+  const handleToggleBookmarkStar = useCallback(
+    (bookId: string, chapterId: string, paragraphId: string) => {
+      store.upsertBookmark(bookId, chapterId, paragraphId, (prev) => ({
+        isStarred: !prev?.isStarred,
+        customTags: prev?.customTags || [],
+      }));
+    },
+    [store]
+  );
+
+  const handleAddCustomTag = useCallback(
+    (bookId: string, chapterId: string, paragraphId: string, tag: string) => {
+      store.upsertBookmark(bookId, chapterId, paragraphId, (prev) => {
+        const existingTags = prev?.customTags || [];
+        if (existingTags.includes(tag) || existingTags.length >= 8) {
+          return { isStarred: Boolean(prev?.isStarred), customTags: existingTags };
+        }
+        return {
+          isStarred: Boolean(prev?.isStarred),
+          customTags: [...existingTags, tag],
+        };
+      });
+    },
+    [store]
+  );
+
+  const handleRemoveCustomTag = useCallback(
+    (bookId: string, chapterId: string, paragraphId: string, tag: string) => {
+      store.upsertBookmark(bookId, chapterId, paragraphId, (prev) => ({
+        isStarred: Boolean(prev?.isStarred),
+        customTags: (prev?.customTags || []).filter((t) => t !== tag),
+      }));
+    },
+    [store]
+  );
+
+  const workspaceBg =
+    store.prefs.paperTheme === 'paper'
+      ? 'theme-paper'
+      : 'bg-[#F7F8FA] dark:bg-slate-950';
+
+  return (
+    <div className={`h-screen flex flex-col overflow-hidden ${workspaceBg}`}>
+      <TopNav
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onOpenSearch={() => setSearchOpen(true)}
+        prefs={store.prefs}
+        onUpdatePrefs={store.updatePreferences}
+        user={store.user}
+        authLoading={store.authLoading}
+        onLogin={store.handleLogin}
+        onLogout={store.handleLogout}
+        entityCount={totalEntityCount}
+      />
+
+      {store.syncNotice && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
+          {store.syncNotice}
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      {activeTab === 'reader' && currentBook && currentChapter ? (
+        <main className="flex-1 min-h-0 p-2.5 lg:p-3.5 pb-16 md:pb-3.5 flex gap-3 overflow-hidden">
+          {tocOpen && (
+            <div className="hidden lg:block h-full">
+              <TocSidebar
+                books={store.allBooks}
+                currentBookId={currentBook.id}
+                currentChapterId={currentChapter.id}
+                onSelectChapter={handleSelectChapter}
+                onOpenBookshelf={() => setActiveTab('bookshelf')}
+                annotationCountsByChapter={annotationCountsByChapter}
+              />
+            </div>
+          )}
+
+          <ReadingCanvas
+            book={currentBook}
+            chapter={currentChapter}
+            prefs={store.prefs}
+            onUpdatePrefs={store.updatePreferences}
+            annotations={store.annotations}
+            bookmarks={store.bookmarks}
+            onAddAnnotation={store.addAnnotation}
+            onUpdateAnnotation={store.updateAnnotation}
+            onDeleteAnnotation={store.deleteAnnotation}
+            onToggleBookmarkStar={handleToggleBookmarkStar}
+            onAddCustomTag={handleAddCustomTag}
+            onRemoveCustomTag={handleRemoveCustomTag}
+            entityMarks={store.entityMarks}
+            onAddEntityMark={store.addEntityMark}
+            onUpdateEntityMark={store.updateEntityMark}
+            onDeleteEntityMark={store.deleteEntityMark}
+            tocOpen={tocOpen}
+            onToggleToc={() => setTocOpen((v) => !v)}
+            assistantOpen={assistantOpen}
+            onToggleAssistant={() => setAssistantOpen((v) => !v)}
+            onAskAiForPassage={handleAnalyzePassage}
+            onExportChapterMarkdown={handleExportChapterMarkdown}
+            onOpenMindMap={() => handleOpenMindMapForBook(currentBook.id)}
+            onSelectChapter={handleSelectChapter}
+            focusedParagraphId={focusedParagraphId}
+            focusedAnnotationId={focusedAnnotationId}
+            focusedEntityTarget={focusedEntityTarget}
+            onClearFocusedEntity={() => setFocusedEntityTarget(null)}
+          />
+
+          {assistantOpen && (
+            <div className="hidden md:block h-full">
+              <AssistantPanel
+                book={currentBook}
+                chapter={currentChapter}
+                onClose={() => setAssistantOpen(false)}
+                aiMode={aiMode}
+                onChangeAiMode={setAiMode}
+                prompt={aiPrompt}
+                onChangePrompt={setAiPrompt}
+                aiLoading={aiLoading}
+                aiAnswer={aiAnswer}
+                aiError={aiError}
+                onAskAi={handleAskAi}
+                onSaveAnswerAsNote={handleSaveAnswerAsNote}
+                aiHistory={store.aiHistory}
+                onRunChapterAnalysis={handleRunChapterAnalysis}
+                onOpenScholarModal={() => setScholarsModalOpen(true)}
+                onOpenEntityModal={() => setEntitiesModalOpen(true)}
+                onGoToMindMap={() => handleOpenMindMapForBook(currentBook.id)}
+                onGoToEntities={() => setActiveTab('entities')}
+                onGoToBookshelf={() => setActiveTab('bookshelf')}
+                onExportChapterMarkdown={handleExportChapterMarkdown}
+              />
+            </div>
+          )}
+        </main>
+      ) : activeTab === 'mindmap' ? (
+        <main className="flex-1 min-h-0 overflow-hidden pb-16 md:pb-0">
+          <MindMapBoard
+            books={store.allBooks}
+            annotations={store.annotations}
+            bookmarks={store.bookmarks}
+            selectedBookId={mindMapBookId}
+            onChangeBookId={setMindMapBookId}
+            onJumpToParagraph={handleJumpToParagraph}
+          />
+        </main>
+      ) : (
+        <main className="flex-1 overflow-y-auto pb-20 md:pb-8">
+          {activeTab === 'bookshelf' && (
+            <BookshelfView
+              books={store.allBooks}
+              annotations={store.annotations}
+              bookmarks={store.bookmarks}
+              currentBookId={currentBookId}
+              onSelectChapter={handleSelectChapter}
+              onOpenMindMapForBook={handleOpenMindMapForBook}
+              onAddCustomBook={store.addCustomBook}
+              onDeleteCustomBook={store.deleteCustomBook}
+            />
+          )}
+          {activeTab === 'chronicle' && (
+            <ChronicleView
+              books={store.allBooks}
+              onJumpToParagraph={handleJumpToParagraph}
+            />
+          )}
+          {activeTab === 'entities' && (
+            <EntitiesHubView
+              books={store.allBooks}
+              entityMarks={store.entityMarks}
+              onUpdateEntityMark={store.updateEntityMark}
+              onDeleteEntityMark={store.deleteEntityMark}
+              onJumpToParagraph={(bId, cId, pId, entityTarget) =>
+                handleJumpToParagraph(bId, cId, pId, undefined, entityTarget)
+              }
+              onOpenMindMap={() => setActiveTab('mindmap')}
+            />
+          )}
+        </main>
+      )}
+
+      {/* Modals */}
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        books={store.allBooks}
+        annotations={store.annotations}
+        onJumpToParagraph={handleJumpToParagraph}
+      />
+
+      {currentBook && currentChapter && (
+        <>
+          <ScholarsModal
+            open={scholarsModalOpen}
+            onClose={() => setScholarsModalOpen(false)}
+            book={currentBook}
+            chapter={currentChapter}
+          />
+          <EntitiesModal
+            open={entitiesModalOpen}
+            onClose={() => setEntitiesModalOpen(false)}
+            book={currentBook}
+            userEntityMarks={store.entityMarks}
+            onJumpToParagraph={(bId, cId, pId, entityTarget) =>
+              handleJumpToParagraph(bId, cId, pId, undefined, entityTarget)
+            }
+            onAskAiAboutEntity={(name, category) =>
+              handleAnalyzePassage(
+                category === 'place'
+                  ? `请结合《${currentBook.title}》考证地点「${name}」的古今地望与历史沿革。`
+                  : `请结合《${currentBook.title}》介绍历史人物「${name}」的生平事迹与历史影响。`,
+                'glossary'
+              )
+            }
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <ReaderWorkspace />
+    </ErrorBoundary>
+  );
+}

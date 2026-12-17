@@ -1,0 +1,383 @@
+{
+  "entities": {
+    "UserPreference": {
+      "title": "UserPreference",
+      "description": "User reading layout and typography preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "fontSize": {
+          "type": "string",
+          "enum": ["sm", "md", "lg"]
+        },
+        "showTranslation": {
+          "type": "boolean"
+        },
+        "showInlineNotes": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "fontSize", "showTranslation", "showInlineNotes", "updatedAt"]
+    },
+    "Annotation": {
+      "title": "Annotation",
+      "description": "A user highlight and reading note attached to a specific paragraph.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "paragraphId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "quote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "color": {
+          "type": "string",
+          "enum": ["amber", "blue", "emerald", "rose"]
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of user tags (max 8)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "chapterId", "paragraphId", "quote", "note", "color", "tags", "createdAt", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "A user bookmark and custom topic tags for a specific reading paragraph.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "paragraphId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isStarred": {
+          "type": "boolean"
+        },
+        "customTags": {
+          "type": "array",
+          "description": "Bounded list of custom tags (max 8)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "chapterId", "paragraphId", "isStarred", "customTags", "createdAt", "updatedAt"]
+    },
+    "CustomBook": {
+      "title": "CustomBook",
+      "description": "A user-imported book container.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "era": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "author", "era", "description", "createdAt", "updatedAt"]
+    },
+    "CustomChapter": {
+      "title": "CustomChapter",
+      "description": "A chapter inside a user-imported book.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "volumeTitle": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "chapterTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "eraLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "paragraphs": {
+          "type": "array",
+          "description": "Bounded array of structured paragraphs (max 500)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "volumeTitle", "chapterTitle", "eraLabel", "paragraphs", "createdAt", "updatedAt"]
+    },
+    "AiHistoryItem": {
+      "title": "AiHistoryItem",
+      "description": "Saved AI reading assistant Q&A item.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["assistant", "council"]
+        },
+        "question": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "answer": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "chapterId", "mode", "question", "answer", "createdAt"]
+    },
+    "EntityMark": {
+      "title": "EntityMark",
+      "description": "User-annotated person or place entity card attached to a paragraph.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "paragraphId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["person", "place"]
+        },
+        "domainMode": {
+          "type": "string",
+          "enum": ["classic", "fiction"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "subLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "calendar": {
+          "type": "string",
+          "enum": ["", "公历", "农历", "年号纪年", "干支纪年", "其他"]
+        },
+        "calendarDetail": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "birthEra": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "birthYear": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "birthMonth": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "birthDay": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "deathEra": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "deathYear": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "deathMonth": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "deathDay": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "courtesyName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "chapterId", "paragraphId", "category", "domainMode", "name", "subLabel", "role", "bio", "calendar", "calendarDetail", "birthEra", "birthYear", "birthMonth", "birthDay", "deathEra", "deathYear", "deathMonth", "deathDay", "courtesyName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Per-user reading settings and display preferences."
+    },
+    "/annotations/{annotationId}": {
+      "schema": { "$ref": "#/entities/Annotation" },
+      "description": "User reading highlights and margin annotations."
+    },
+    "/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "User paragraph bookmarks and custom tags."
+    },
+    "/customBooks/{bookId}": {
+      "schema": { "$ref": "#/entities/CustomBook" },
+      "description": "User-imported books."
+    },
+    "/customBooks/{bookId}/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/CustomChapter" },
+      "description": "Chapters belonging to a user-imported book."
+    },
+    "/aiHistory/{itemId}": {
+      "schema": { "$ref": "#/entities/AiHistoryItem" },
+      "description": "Saved AI assistant Q&A history per user."
+    },
+    "/entityMarks/{markId}": {
+      "schema": { "$ref": "#/entities/EntityMark" },
+      "description": "User-annotated person and place entity markers and detail cards."
+    }
+  }
+}

@@ -1,0 +1,2093 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Copy,
+  Download,
+  Edit3,
+  GitFork,
+  MapPin,
+  MessageSquarePlus,
+  PanelLeft,
+  PanelRight,
+  Plus,
+  Sparkles,
+  Star,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
+import {
+  formatCalendarLabel,
+  formatLifeDate,
+  getEntityInlineDisplayText,
+  getPersonStatusNote,
+  guessBookDomainMode,
+  normalizeDomainMode,
+} from '../lib/entityUtils';
+import {
+  AnnotationItem,
+  BookData,
+  BookmarkItem,
+  ChapterData,
+  EntityCalendar,
+  EntityCategory,
+  EntityDomainMode,
+  EntityInfo,
+  HighlightColor,
+  ParagraphData,
+  ReaderPreferences,
+  TextSegment,
+  UserEntityMark,
+} from '../types/reader';
+import {
+  createEmptyEntityDraft,
+  draftFromUserEntityMark,
+  EntityComposerDraft,
+  EntityComposerModal,
+} from './EntityComposerModal';
+
+interface ReadingCanvasProps {
+  book: BookData;
+  chapter: ChapterData;
+  prefs: ReaderPreferences;
+  onUpdatePrefs: (patch: Partial<ReaderPreferences>) => void;
+  annotations: AnnotationItem[];
+  bookmarks: BookmarkItem[];
+  onAddAnnotation: (input: {
+    bookId: string;
+    chapterId: string;
+    paragraphId: string;
+    quote: string;
+    note: string;
+    color: HighlightColor;
+    tags: string[];
+  }) => Promise<void>;
+  onUpdateAnnotation: (
+    id: string,
+    patch: { quote: string; note: string; color: HighlightColor; tags: string[] }
+  ) => Promise<void>;
+  onDeleteAnnotation: (id: string) => Promise<void>;
+  onToggleBookmarkStar: (bookId: string, chapterId: string, paragraphId: string) => void;
+  onAddCustomTag: (bookId: string, chapterId: string, paragraphId: string, tag: string) => void;
+  onRemoveCustomTag: (bookId: string, chapterId: string, paragraphId: string, tag: string) => void;
+  entityMarks: UserEntityMark[];
+  onAddEntityMark: (input: {
+    bookId: string;
+    chapterId: string;
+    paragraphId: string;
+    category: EntityCategory;
+    domainMode?: EntityDomainMode;
+    name: string;
+    subLabel: string;
+    role: string;
+    bio: string;
+    calendar?: EntityCalendar;
+    calendarDetail?: string;
+    birthEra?: string;
+    birthYear?: string;
+    birthMonth?: string;
+    birthDay?: string;
+    deathEra?: string;
+    deathYear?: string;
+    deathMonth?: string;
+    deathDay?: string;
+    courtesyName?: string;
+  }) => Promise<void>;
+  onUpdateEntityMark: (
+    id: string,
+    patch: {
+      category: EntityCategory;
+      domainMode?: EntityDomainMode;
+      name: string;
+      subLabel: string;
+      role: string;
+      bio: string;
+      calendar?: EntityCalendar;
+      calendarDetail?: string;
+      birthEra?: string;
+      birthYear?: string;
+      birthMonth?: string;
+      birthDay?: string;
+      deathEra?: string;
+      deathYear?: string;
+      deathMonth?: string;
+      deathDay?: string;
+      courtesyName?: string;
+    }
+  ) => Promise<void>;
+  onDeleteEntityMark: (id: string) => Promise<void>;
+  tocOpen: boolean;
+  onToggleToc: () => void;
+  assistantOpen: boolean;
+  onToggleAssistant: () => void;
+  onAskAiForPassage: (text: string, focus?: 'deep' | 'dilemma' | 'glossary') => void;
+  onExportChapterMarkdown: () => void;
+  onOpenMindMap: () => void;
+  onSelectChapter: (bookId: string, chapterId: string) => void;
+  focusedParagraphId?: string | null;
+  focusedAnnotationId?: string | null;
+  focusedEntityTarget?: { id: string; name: string; category: EntityCategory } | null;
+  onClearFocusedEntity?: () => void;
+}
+
+const COLOR_STYLES: Record<
+  HighlightColor,
+  {
+    label: string;
+    mark: string;
+    markActive: string;
+    card: string;
+    dot: string;
+    badge: string;
+    stroke: string;
+    quoteBorder: string;
+  }
+> = {
+  amber: {
+    label: '琥珀黄',
+    mark: 'bg-amber-200/65 dark:bg-amber-700/45 text-slate-900 dark:text-amber-100 rounded px-0.5',
+    markActive: 'ring-2 ring-amber-500/80 bg-amber-200/90 dark:bg-amber-600/60',
+    card: 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/85 dark:border-amber-900/60',
+    dot: 'bg-amber-400',
+    badge: 'text-amber-700 dark:text-amber-300',
+    stroke: '#D97706',
+    quoteBorder: 'border-amber-300 dark:border-amber-700',
+  },
+  blue: {
+    label: '晴空蓝',
+    mark: 'bg-blue-200/60 dark:bg-blue-700/45 text-slate-900 dark:text-blue-100 rounded px-0.5',
+    markActive: 'ring-2 ring-blue-500/85 bg-blue-200/90 dark:bg-blue-600/60',
+    card: 'bg-[#F4F8FF] dark:bg-blue-950/30 border-blue-200/85 dark:border-blue-900/60',
+    dot: 'bg-blue-500',
+    badge: 'text-blue-700 dark:text-blue-300',
+    stroke: '#2563EB',
+    quoteBorder: 'border-blue-300 dark:border-blue-700',
+  },
+  emerald: {
+    label: '青翠绿',
+    mark: 'bg-emerald-200/60 dark:bg-emerald-700/45 text-slate-900 dark:text-emerald-100 rounded px-0.5',
+    markActive: 'ring-2 ring-emerald-500/80 bg-emerald-200/90 dark:bg-emerald-600/60',
+    card: 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/85 dark:border-emerald-900/60',
+    dot: 'bg-emerald-500',
+    badge: 'text-emerald-700 dark:text-emerald-300',
+    stroke: '#059669',
+    quoteBorder: 'border-emerald-300 dark:border-emerald-700',
+  },
+  rose: {
+    label: '珊瑚红',
+    mark: 'bg-rose-200/60 dark:bg-rose-700/45 text-slate-900 dark:text-rose-100 rounded px-0.5',
+    markActive: 'ring-2 ring-rose-500/80 bg-rose-200/90 dark:bg-rose-600/60',
+    card: 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200/85 dark:border-rose-900/60',
+    dot: 'bg-rose-500',
+    badge: 'text-rose-700 dark:text-rose-300',
+    stroke: '#E11D48',
+    quoteBorder: 'border-rose-300 dark:border-rose-700',
+  },
+};
+
+function isMeaningfulTranslation(t?: string): boolean {
+  if (!t) return false;
+  const s = t.trim();
+  if (!s) return false;
+  if (s.includes('本地导入原文，可划选句段')) return false;
+  if (s.includes('手动分段导入，可在阅读界面')) return false;
+  return true;
+}
+
+function renderHighlightedString(
+  text: string,
+  highlights: { quote: string; color: HighlightColor; id: string }[],
+  focusedAnnId: string | null,
+  onClickHighlight: (id: string) => void
+): React.ReactNode {
+  if (!text || !highlights.length) return text;
+
+  interface SpanInterval {
+    start: number;
+    end: number;
+    id: string;
+    color: HighlightColor;
+  }
+
+  const intervals: SpanInterval[] = [];
+  for (const h of highlights) {
+    const q = h.quote?.trim();
+    if (!q) continue;
+    let idx = text.indexOf(q);
+    let len = q.length;
+    if (idx === -1) {
+      const prefix = q.slice(0, Math.min(8, q.length));
+      const idxPrefix = prefix.length >= 2 ? text.indexOf(prefix) : -1;
+      if (idxPrefix !== -1 && q.replace(/\s+/g, '') === text.slice(idxPrefix, idxPrefix + q.length + 4).replace(/\s+/g, '').slice(0, q.replace(/\s+/g, '').length)) {
+        idx = idxPrefix;
+        len = Math.min(text.length - idxPrefix, q.length);
+      }
+    }
+    if (idx !== -1 && len > 0) {
+      intervals.push({ start: idx, end: idx + len, id: h.id, color: h.color });
+    }
+  }
+
+  if (intervals.length === 0) return text;
+
+  const pointsSet = new Set<number>([0, text.length]);
+  for (const iv of intervals) {
+    pointsSet.add(iv.start);
+    pointsSet.add(iv.end);
+  }
+  const points = Array.from(pointsSet).sort((a, b) => a - b);
+
+  const nodes: React.ReactNode[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const s = points[i];
+    const e = points[i + 1];
+    if (s >= e) continue;
+    const chunk = text.slice(s, e);
+    const covering = intervals.filter((iv) => iv.start <= s && iv.end >= e);
+
+    if (covering.length === 0) {
+      nodes.push(<React.Fragment key={`${s}-${e}`}>{chunk}</React.Fragment>);
+      continue;
+    }
+
+    const focusedMatch = covering.find((c) => c.id === focusedAnnId);
+    const primary = focusedMatch || covering[covering.length - 1];
+    const markIdsAttr = covering.map((c) => c.id).join(' ');
+    const isFocused = Boolean(focusedMatch);
+
+    nodes.push(
+      <mark
+        key={`${s}-${e}`}
+        data-ann-marks={markIdsAttr}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          if (covering.length > 1 && focusedAnnId) {
+            const curIdx = covering.findIndex((c) => c.id === focusedAnnId);
+            const next = covering[(curIdx + 1) % covering.length];
+            onClickHighlight(next.id);
+          } else {
+            onClickHighlight(primary.id);
+          }
+        }}
+        title={
+          covering.length > 1
+            ? `此处共有 ${covering.length} 条批注，点击切换定位`
+            : '点击定位对应批注与引导线'
+        }
+        className={`cursor-pointer transition-all hover:opacity-85 ${COLOR_STYLES[primary.color].mark} ${
+          isFocused ? COLOR_STYLES[primary.color].markActive : ''
+        } ${
+          covering.length > 1 && !isFocused
+            ? 'underline decoration-dotted decoration-slate-500/70 underline-offset-4'
+            : ''
+        }`}
+      >
+        {chunk}
+      </mark>
+    );
+  }
+
+  return nodes;
+}
+
+function renderTextWithEntitiesAndHighlights(
+  text: string,
+  highlights: { quote: string; color: HighlightColor; id: string }[],
+  entityMarks: UserEntityMark[],
+  focusedAnnId: string | null,
+  onClickHighlight: (id: string) => void,
+  onClickEntityMark: (mark: UserEntityMark) => void,
+  tracedEntity?: { id: string; name: string; category: EntityCategory } | null
+): React.ReactNode {
+  if (!text) return text;
+  if (!entityMarks.length) {
+    return renderHighlightedString(text, highlights, focusedAnnId, onClickHighlight);
+  }
+
+  interface EntityMatch {
+    start: number;
+    end: number;
+    mark: UserEntityMark;
+  }
+
+  const sortedMarks = [...entityMarks]
+    .filter((m) => m.name.trim().length > 0)
+    .sort((a, b) => b.name.length - a.name.length);
+
+  const matches: EntityMatch[] = [];
+  const isOccupied = (s: number, e: number) =>
+    matches.some((m) => s < m.end && e > m.start);
+
+  for (const mark of sortedMarks) {
+    const token = mark.name.trim();
+    let searchFrom = 0;
+    while (searchFrom < text.length) {
+      const idx = text.indexOf(token, searchFrom);
+      if (idx === -1) break;
+      const end = idx + token.length;
+      if (!isOccupied(idx, end)) {
+        matches.push({ start: idx, end, mark });
+      }
+      searchFrom = end;
+    }
+  }
+
+  if (matches.length === 0) {
+    return renderHighlightedString(text, highlights, focusedAnnId, onClickHighlight);
+  }
+
+  matches.sort((a, b) => a.start - b.start);
+
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    if (m.start > cursor) {
+      const slice = text.slice(cursor, m.start);
+      nodes.push(
+        <React.Fragment key={`t-${cursor}-${m.start}`}>
+          {renderHighlightedString(slice, highlights, focusedAnnId, onClickHighlight)}
+        </React.Fragment>
+      );
+    }
+
+    const tokenText = text.slice(m.start, m.end);
+    const isPlace = m.mark.category === 'place';
+
+    // Check if any highlight annotation encompasses this entity token so leader lines still attach cleanly
+    const coveringAnnIds = highlights
+      .filter((h) => {
+        const q = h.quote?.trim();
+        if (!q) return false;
+        const hIdx = text.indexOf(q);
+        return hIdx !== -1 && hIdx <= m.start && hIdx + q.length >= m.end;
+      })
+      .map((h) => h.id);
+
+    const hasFocusedAnn = Boolean(focusedAnnId && coveringAnnIds.includes(focusedAnnId));
+    const isTracedEntity = Boolean(
+      tracedEntity &&
+        (m.mark.id === tracedEntity.id ||
+          (m.mark.category === tracedEntity.category && m.mark.name === tracedEntity.name))
+    );
+
+    nodes.push(
+      <button
+        key={`e-${m.mark.id}-${m.start}`}
+        type="button"
+        data-ann-marks={coveringAnnIds.length > 0 ? coveringAnnIds.join(' ') : undefined}
+        data-entity-trace={isTracedEntity ? 'true' : undefined}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          onClickEntityMark(m.mark);
+        }}
+        title={`${isPlace ? '地点标记' : '人物标记'}：${m.mark.name}${m.mark.role ? `（${m.mark.role}）` : ''} — 点击查看或编辑卡片`}
+        className={`inline-flex items-baseline gap-1 mx-0.5 px-1.5 py-0.5 rounded-lg border transition-all align-baseline ${
+          isPlace
+            ? 'border-dashed border-orange-400/85 dark:border-orange-700/80 bg-orange-50/75 dark:bg-orange-950/35 hover:border-solid hover:border-orange-500 hover:bg-orange-100/75 dark:hover:bg-orange-900/45 text-slate-900 dark:text-slate-100'
+            : 'border-indigo-200/90 dark:border-indigo-800/80 bg-indigo-50/70 dark:bg-indigo-950/35 hover:border-indigo-400 hover:bg-indigo-100/75 dark:hover:bg-indigo-900/45 text-slate-900 dark:text-slate-100'
+        } ${
+          isTracedEntity
+            ? isPlace
+              ? 'ring-2 ring-offset-1 ring-orange-500 bg-orange-100/95 dark:bg-orange-900/70 dark:ring-offset-slate-900 shadow-sm'
+              : 'ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/95 dark:bg-indigo-900/70 dark:ring-offset-slate-900 shadow-sm'
+            : hasFocusedAnn
+              ? 'ring-2 ring-blue-500/80'
+              : ''
+        }`}
+      >
+        {isPlace ? (
+          <MapPin className="w-3 h-3 text-orange-600 dark:text-orange-400 shrink-0 self-center" />
+        ) : (
+          <User className="w-3 h-3 text-indigo-600 dark:text-indigo-400 shrink-0 self-center" />
+        )}
+        <span>{tokenText}</span>
+        {(() => {
+          const inlineMeta = getEntityInlineDisplayText(m.mark);
+          if (!inlineMeta) return null;
+          return (
+            <span
+              className={`text-[11px] font-sans font-mono-num ${
+                isPlace
+                  ? 'text-orange-700/85 dark:text-orange-300/85'
+                  : 'text-indigo-600/80 dark:text-indigo-300/85'
+              }`}
+            >
+              {inlineMeta}
+            </span>
+          );
+        })()}
+      </button>
+    );
+
+    cursor = m.end;
+  }
+
+  if (cursor < text.length) {
+    const tail = text.slice(cursor);
+    nodes.push(
+      <React.Fragment key={`t-${cursor}-${text.length}`}>
+        {renderHighlightedString(tail, highlights, focusedAnnId, onClickHighlight)}
+      </React.Fragment>
+    );
+  }
+
+  return nodes;
+}
+
+type ViewedEntity =
+  | { source: 'builtin'; entity: EntityInfo }
+  | { source: 'user'; mark: UserEntityMark };
+
+interface LeaderLineCoords {
+  x1: number;
+  y1: number;
+  railY: number;
+  gutterX: number;
+  isMidLine: boolean;
+  x2: number;
+  y2: number;
+  color: HighlightColor;
+}
+
+export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
+  book,
+  chapter,
+  prefs,
+  onUpdatePrefs,
+  annotations,
+  bookmarks,
+  onAddAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  onToggleBookmarkStar,
+  onAddCustomTag,
+  onRemoveCustomTag,
+  entityMarks,
+  onAddEntityMark,
+  onUpdateEntityMark,
+  onDeleteEntityMark,
+  tocOpen,
+  onToggleToc,
+  assistantOpen,
+  onToggleAssistant,
+  onAskAiForPassage,
+  onExportChapterMarkdown,
+  onOpenMindMap,
+  onSelectChapter,
+  focusedParagraphId,
+  focusedAnnotationId,
+  focusedEntityTarget,
+  onClearFocusedEntity,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const contentWrapperRef = useRef<HTMLDivElement>(null);
+
+  const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
+  const [expandedScholarNotes, setExpandedScholarNotes] = useState<Record<string, boolean>>({});
+  const [viewedEntity, setViewedEntity] = useState<ViewedEntity | null>(null);
+  const [copiedParaId, setCopiedParaId] = useState<string | null>(null);
+  const [zoomImage, setZoomImage] = useState<{ src: string; alt?: string } | null>(null);
+
+  const [addingTagParaId, setAddingTagParaId] = useState<string | null>(null);
+  const [newTagInput, setNewTagInput] = useState('');
+
+  const [selectionPopover, setSelectionPopover] = useState<{
+    text: string;
+    paragraphId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const [composer, setComposer] = useState<{
+    mode: 'create' | 'edit';
+    annotationId?: string;
+    paragraphId: string;
+    quote: string;
+    note: string;
+    color: HighlightColor;
+    tagsInput: string;
+  } | null>(null);
+
+  const [entityComposer, setEntityComposer] = useState<EntityComposerDraft | null>(null);
+
+  const [focusedAnnId, setFocusedAnnId] = useState<string | null>(focusedAnnotationId || null);
+  const [leaderLine, setLeaderLine] = useState<LeaderLineCoords | null>(null);
+
+  useEffect(() => {
+    setSelectionPopover(null);
+    setViewedEntity(null);
+    setEntityComposer(null);
+    setFocusedAnnId(focusedAnnotationId || null);
+    if (!focusedAnnotationId) setLeaderLine(null);
+  }, [chapter.id, focusedAnnotationId]);
+
+  useEffect(() => {
+    if (focusedAnnotationId) {
+      setFocusedAnnId(focusedAnnotationId);
+      const timer = window.setTimeout(() => {
+        const wrapper = contentWrapperRef.current;
+        const cardEl = wrapper?.querySelector(
+          `[data-ann-card="${focusedAnnotationId}"]`
+        ) as HTMLElement | null;
+        const paraEl = focusedParagraphId
+          ? document.getElementById(`para-${focusedParagraphId}`)
+          : null;
+        (cardEl || paraEl)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 90);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (focusedEntityTarget && focusedParagraphId) {
+      const timer = window.setTimeout(() => {
+        const paraEl = document.getElementById(`para-${focusedParagraphId}`);
+        const tokenEl = paraEl?.querySelector('[data-entity-trace="true"]') as HTMLElement | null;
+        (tokenEl || paraEl)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 90);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (focusedParagraphId) {
+      const el = document.getElementById(`para-${focusedParagraphId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+  }, [focusedAnnotationId, focusedEntityTarget, focusedParagraphId, chapter.id]);
+
+  const chapterIndex = book.chapters.findIndex((c) => c.id === chapter.id);
+  const prevChapter = chapterIndex > 0 ? book.chapters[chapterIndex - 1] : null;
+  const nextChapter =
+    chapterIndex >= 0 && chapterIndex < book.chapters.length - 1
+      ? book.chapters[chapterIndex + 1]
+      : null;
+
+  const fontSizeClass =
+    prefs.fontSize === 'sm'
+      ? 'text-[15.5px] leading-[1.85]'
+      : prefs.fontSize === 'lg'
+        ? 'text-[19.5px] leading-[1.98]'
+        : 'text-[17px] leading-[1.9]';
+
+  const translationFontClass =
+    prefs.fontSize === 'sm'
+      ? 'text-[13px] leading-[1.7]'
+      : prefs.fontSize === 'lg'
+        ? 'text-[15px] leading-[1.8]'
+        : 'text-[13.5px] leading-[1.74]';
+
+  const handleMouseUp = (paragraphId: string) => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    const text = sel.toString().trim();
+    if (text.length < 2) return;
+
+    const range = sel.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    const wrapperRect = contentWrapperRef.current?.getBoundingClientRect();
+    if (!wrapperRect) return;
+
+    const top = Math.max(12, rect.top - wrapperRect.top - 52);
+    const left = Math.min(
+      Math.max(16, rect.left - wrapperRect.left + rect.width / 2 - 200),
+      Math.max(16, wrapperRect.width - 420)
+    );
+
+    setSelectionPopover({
+      text: text.slice(0, 800),
+      paragraphId,
+      top,
+      left,
+    });
+  };
+
+  const openComposerFromSelection = (color: HighlightColor) => {
+    if (!selectionPopover) return;
+    setComposer({
+      mode: 'create',
+      paragraphId: selectionPopover.paragraphId,
+      quote: selectionPopover.text,
+      note: '',
+      color,
+      tagsInput: '',
+    });
+    setSelectionPopover(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const openEntityComposerFromSelection = (category: EntityCategory) => {
+    if (!selectionPopover) return;
+    setEntityComposer(
+      createEmptyEntityDraft({
+        paragraphId: selectionPopover.paragraphId,
+        category,
+        domainMode: guessBookDomainMode(book),
+        name: selectionPopover.text.slice(0, 40),
+      })
+    );
+    setSelectionPopover(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const handleSaveEntityComposer = async (draft: EntityComposerDraft) => {
+    if (!draft.name.trim()) return;
+    if (draft.mode === 'edit' && draft.markId) {
+      await onUpdateEntityMark(draft.markId, {
+        category: draft.category,
+        domainMode: draft.domainMode,
+        name: draft.name,
+        subLabel: draft.subLabel,
+        role: draft.role,
+        bio: draft.bio,
+        calendar: draft.calendar,
+        calendarDetail: draft.calendarDetail,
+        birthEra: draft.birthEra,
+        birthYear: draft.birthYear,
+        birthMonth: draft.birthMonth,
+        birthDay: draft.birthDay,
+        deathEra: draft.deathEra,
+        deathYear: draft.deathYear,
+        deathMonth: draft.deathMonth,
+        deathDay: draft.deathDay,
+        courtesyName: draft.courtesyName,
+      });
+    } else {
+      await onAddEntityMark({
+        bookId: book.id,
+        chapterId: chapter.id,
+        paragraphId: draft.paragraphId,
+        category: draft.category,
+        domainMode: draft.domainMode,
+        name: draft.name,
+        subLabel: draft.subLabel,
+        role: draft.role,
+        bio: draft.bio,
+        calendar: draft.calendar,
+        calendarDetail: draft.calendarDetail,
+        birthEra: draft.birthEra,
+        birthYear: draft.birthYear,
+        birthMonth: draft.birthMonth,
+        birthDay: draft.birthDay,
+        deathEra: draft.deathEra,
+        deathYear: draft.deathYear,
+        deathMonth: draft.deathMonth,
+        deathDay: draft.deathDay,
+        courtesyName: draft.courtesyName,
+      });
+    }
+    setEntityComposer(null);
+  };
+
+  const handleQuickHighlight = async (color: HighlightColor) => {
+    if (!selectionPopover) return;
+    await onAddAnnotation({
+      bookId: book.id,
+      chapterId: chapter.id,
+      paragraphId: selectionPopover.paragraphId,
+      quote: selectionPopover.text,
+      note: '',
+      color,
+      tags: ['重点划线'],
+    });
+    setSelectionPopover(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const handleSaveComposer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!composer) return;
+    const tags = composer.tagsInput
+      .split(/[,，\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    if (composer.mode === 'edit' && composer.annotationId) {
+      await onUpdateAnnotation(composer.annotationId, {
+        quote: composer.quote,
+        note: composer.note,
+        color: composer.color,
+        tags,
+      });
+    } else {
+      await onAddAnnotation({
+        bookId: book.id,
+        chapterId: chapter.id,
+        paragraphId: composer.paragraphId,
+        quote: composer.quote,
+        note: composer.note,
+        color: composer.color,
+        tags,
+      });
+    }
+    setComposer(null);
+  };
+
+  const annotationsByPara = useMemo(() => {
+    const map: Record<string, AnnotationItem[]> = {};
+    for (const ann of annotations) {
+      if (ann.bookId === book.id && ann.chapterId === chapter.id) {
+        if (!map[ann.paragraphId]) map[ann.paragraphId] = [];
+        map[ann.paragraphId].push(ann);
+      }
+    }
+    return map;
+  }, [annotations, book.id, chapter.id]);
+
+  const entityMarksByPara = useMemo(() => {
+    const map: Record<string, UserEntityMark[]> = {};
+    for (const mark of entityMarks) {
+      if (mark.bookId === book.id && mark.chapterId === chapter.id) {
+        if (!map[mark.paragraphId]) map[mark.paragraphId] = [];
+        map[mark.paragraphId].push(mark);
+      }
+    }
+    return map;
+  }, [entityMarks, book.id, chapter.id]);
+
+  const bookmarksByPara = useMemo(() => {
+    const map: Record<string, BookmarkItem> = {};
+    for (const bm of bookmarks) {
+      if (bm.bookId === book.id && bm.chapterId === chapter.id) {
+        map[bm.paragraphId] = bm;
+      }
+    }
+    return map;
+  }, [bookmarks, book.id, chapter.id]);
+
+  const chapterHasTranslations = useMemo(
+    () => chapter.paragraphs.some((p) => isMeaningfulTranslation(p.translation)),
+    [chapter.paragraphs]
+  );
+
+  const chapterHasSideColumn = useMemo(() => {
+    if (chapterHasTranslations && prefs.showTranslation) return true;
+    const hasParaAnn = chapter.paragraphs.some(
+      (p) => (annotationsByPara[p.id] || []).length > 0
+    );
+    if (hasParaAnn) return true;
+    const hasVisibleNotes = chapter.paragraphs.some((p) => {
+      const hasInline = (p.segments || []).some(
+        (s) =>
+          s.type === 'comment' &&
+          s.commentId &&
+          (expandedComments[`${p.id}__${s.commentId}`] || prefs.showInlineNotes)
+      );
+      const hasScholar = (p.scholarNotes || []).some(
+        (sn) => expandedScholarNotes[sn.id] || prefs.showInlineNotes
+      );
+      return hasInline || hasScholar;
+    });
+    return hasVisibleNotes;
+  }, [
+    annotationsByPara,
+    chapter.paragraphs,
+    chapterHasTranslations,
+    expandedComments,
+    expandedScholarNotes,
+    prefs.showInlineNotes,
+    prefs.showTranslation,
+  ]);
+
+  // Compute SVG connector coordinates relative to contentWrapperRef (scroll-proof & exact to quote)
+  useEffect(() => {
+    if (!focusedAnnId) {
+      setLeaderLine(null);
+      return;
+    }
+
+    const computeLine = () => {
+      const wrapper = contentWrapperRef.current;
+      if (!wrapper) return;
+      const ann = annotations.find((a) => a.id === focusedAnnId);
+      if (!ann) {
+        setLeaderLine(null);
+        return;
+      }
+
+      const cardEl = wrapper.querySelector(
+        `[data-ann-card="${focusedAnnId}"]`
+      ) as HTMLElement | null;
+      if (!cardEl) {
+        setLeaderLine(null);
+        return;
+      }
+
+      const markEls = Array.from(
+        wrapper.querySelectorAll(`[data-ann-marks~="${focusedAnnId}"]`)
+      ) as HTMLElement[];
+      const paraSourceEl = wrapper.querySelector(
+        `[data-para-source="${ann.paragraphId}"]`
+      ) as HTMLElement | null;
+
+      const wRect = wrapper.getBoundingClientRect();
+      const paraRect = paraSourceEl?.getBoundingClientRect();
+      const cardRect = cardEl.getBoundingClientRect();
+
+      const x2 = cardRect.left - wRect.left;
+      const y2 = cardRect.top + Math.min(26, cardRect.height / 2) - wRect.top;
+      const gutterX = paraRect ? paraRect.right - wRect.left - 8 : x2 - 28;
+
+      const allRects: DOMRect[] = [];
+      for (const el of markEls) {
+        const rects = Array.from(el.getClientRects()).filter(
+          (r) => r.width > 0.5 && r.height > 0.5
+        );
+        allRects.push(...rects);
+      }
+
+      if (allRects.length > 0) {
+        const targetRect = allRects[allRects.length - 1];
+        const markRight = targetRect.right - wRect.left;
+        const markMidY = (targetRect.top + targetRect.bottom) / 2 - wRect.top;
+        const markBottom = targetRect.bottom - wRect.top;
+        const isMidLine = Boolean(paraRect && gutterX - markRight > 24);
+
+        setLeaderLine({
+          x1: markRight,
+          y1: isMidLine ? markBottom - 1 : markMidY,
+          railY: markBottom + 4,
+          gutterX,
+          isMidLine,
+          x2,
+          y2,
+          color: ann.color,
+        });
+        return;
+      }
+
+      if (paraRect) {
+        setLeaderLine({
+          x1: paraRect.right - wRect.left - 10,
+          y1: paraRect.top + Math.min(18, paraRect.height / 2) - wRect.top,
+          railY: paraRect.top + 18 - wRect.top,
+          gutterX,
+          isMidLine: false,
+          x2,
+          y2,
+          color: ann.color,
+        });
+        return;
+      }
+
+      setLeaderLine(null);
+    };
+
+    const rafId = requestAnimationFrame(computeLine);
+    const wrapper = contentWrapperRef.current;
+    const ro = wrapper ? new ResizeObserver(computeLine) : null;
+    if (wrapper && ro) ro.observe(wrapper);
+    window.addEventListener('resize', computeLine);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', computeLine);
+    };
+  }, [
+    focusedAnnId,
+    annotations,
+    chapter.id,
+    prefs.fontSize,
+    prefs.showTranslation,
+    prefs.showInlineNotes,
+    tocOpen,
+    assistantOpen,
+    expandedComments,
+    expandedScholarNotes,
+  ]);
+
+  const renderSegments = (
+    p: ParagraphData,
+    highlights: { quote: string; color: HighlightColor; id: string }[],
+    paraEntityMarks: UserEntityMark[],
+    paraTracedEntity: { id: string; name: string; category: EntityCategory } | null
+  ) => {
+    const handleOpenMark = (mark: UserEntityMark) => {
+      setViewedEntity({ source: 'user', mark });
+    };
+
+    if (!p.segments || p.segments.length === 0) {
+      return renderTextWithEntitiesAndHighlights(
+        p.originalText,
+        highlights,
+        paraEntityMarks,
+        focusedAnnId,
+        (id) => setFocusedAnnId((prev) => (prev === id ? null : id)),
+        handleOpenMark,
+        paraTracedEntity
+      );
+    }
+
+    return p.segments.map((seg: TextSegment, idx: number) => {
+      if (seg.type === 'text') {
+        return (
+          <React.Fragment key={idx}>
+            {renderTextWithEntitiesAndHighlights(
+              seg.text,
+              highlights,
+              paraEntityMarks,
+              focusedAnnId,
+              (id) => setFocusedAnnId((prev) => (prev === id ? null : id)),
+              handleOpenMark,
+              paraTracedEntity
+            )}
+          </React.Fragment>
+        );
+      }
+      if (seg.type === 'entity' && seg.entityId) {
+        const entity = book.entities[seg.entityId];
+        const isTracedBuiltin = Boolean(
+          paraTracedEntity &&
+            (seg.entityId === paraTracedEntity.id ||
+              (entity && entity.name === paraTracedEntity.name))
+        );
+        const isPlaceBuiltin = entity?.category === 'place';
+        return (
+          <button
+            key={idx}
+            type="button"
+            data-entity-trace={isTracedBuiltin ? 'true' : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (entity) setViewedEntity({ source: 'builtin', entity });
+            }}
+            className={`inline-flex items-baseline gap-0.5 mx-0.5 px-1 py-0.5 rounded-lg border transition-all align-baseline ${
+              isTracedBuiltin
+                ? isPlaceBuiltin
+                  ? 'border-orange-500 ring-2 ring-offset-1 ring-orange-500 bg-orange-100/90 dark:bg-orange-900/65 dark:ring-offset-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'border-indigo-500 ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/90 dark:bg-indigo-900/65 dark:ring-offset-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                : 'border-slate-300/75 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 hover:border-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 text-slate-900 dark:text-slate-100'
+            }`}
+          >
+            <span>{seg.text}</span>
+            {seg.subLabel && (
+              <span className="text-[11px] font-sans text-slate-400 dark:text-slate-500 font-mono-num">
+                {seg.subLabel}
+              </span>
+            )}
+          </button>
+        );
+      }
+      if (seg.type === 'comment' && seg.commentId) {
+        const key = `${p.id}__${seg.commentId}`;
+        const isOpen = Boolean(expandedComments[key]) || prefs.showInlineNotes;
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpandedComments((prev) => ({ ...prev, [key]: !isOpen }));
+            }}
+            className={`inline mx-0.5 px-1.5 py-0.5 rounded-lg text-[13px] font-sans transition-colors ${
+              isOpen
+                ? 'bg-blue-100/80 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300'
+                : 'text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40'
+            }`}
+          >
+            {seg.text}
+          </button>
+        );
+      }
+      return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
+    });
+  };
+
+  const paperCardClass =
+    prefs.paperTheme === 'paper'
+      ? 'theme-paper-card'
+      : 'bg-white dark:bg-slate-900 border-slate-200/75 dark:border-slate-800';
+
+  return (
+    <section
+      className={`flex-1 min-w-0 h-full flex flex-col border rounded-2xl overflow-hidden relative ${paperCardClass}`}
+    >
+      {/* Top Sub-header: Breadcrumb & Quick Actions */}
+      <div className="px-4 lg:px-7 py-2.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onToggleToc}
+            title={tocOpen ? '收起目录栏' : '展开目录栏'}
+            className="w-8 h-8 rounded-xl border border-slate-200/80 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors shrink-0"
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 truncate">
+              <span className="font-medium text-slate-900 dark:text-slate-100">{book.title}</span>
+              <span className="text-slate-300 dark:text-slate-600">/</span>
+              <span className="truncate">{chapter.volumeTitle}</span>
+              <span className="text-slate-300 dark:text-slate-600">/</span>
+              <span className="text-blue-600 dark:text-blue-400 font-medium truncate">
+                {chapter.chapterTitle}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate mt-0.5">
+              {book.authorLine}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {chapterHasTranslations && (
+            <button
+              type="button"
+              onClick={() => onUpdatePrefs({ showTranslation: !prefs.showTranslation })}
+              className={`h-8 px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
+                prefs.showTranslation
+                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">文白对照</span>
+            </button>
+          )}
+
+          {!book.isCustom && (
+            <button
+              type="button"
+              onClick={() => onUpdatePrefs({ showInlineNotes: !prefs.showInlineNotes })}
+              className={`h-8 px-2.5 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
+                prefs.showInlineNotes
+                  ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">辑注</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenMindMap}
+            title="在导图画板中查看本书批注"
+            className="h-8 px-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700 hover:border-blue-300 hover:bg-[#EEF4FF] dark:hover:bg-blue-950/40 text-slate-600 dark:text-slate-300 hover:text-[#1D4ED8] text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <GitFork className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">导图</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportChapterMarkdown}
+            title="导出本篇原文与批注"
+            className="h-8 w-8 rounded-xl border border-slate-200/80 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300 flex items-center justify-center transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+
+          {!assistantOpen && (
+            <button
+              type="button"
+              onClick={onToggleAssistant}
+              title="打开研读助手"
+              className="h-8 px-2.5 rounded-xl bg-[#EEF4FF] dark:bg-blue-950/60 hover:bg-blue-100 text-[#1D4ED8] dark:text-blue-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">助手</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Scrollable Reading Canvas */}
+      <div
+        ref={containerRef}
+        onClick={() => {
+          if (focusedAnnId) setFocusedAnnId(null);
+          if (focusedEntityTarget) onClearFocusedEntity?.();
+        }}
+        className="flex-1 overflow-y-auto relative"
+      >
+        <div ref={contentWrapperRef} className="relative px-6 lg:px-12 py-8">
+          {/* Interactive Leader Line SVG Overlay */}
+          {leaderLine && (
+            <svg
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-30"
+            >
+              {(() => {
+                const { x1, y1, railY, gutterX, isMidLine, x2, y2, color } = leaderLine;
+                const strokeHex = COLOR_STYLES[color]?.stroke || '#2563EB';
+                const isSideBySide = x2 > gutterX + 16;
+
+                let d = '';
+                if (isMidLine && isSideBySide) {
+                  const dx = Math.max(32, (x2 - gutterX) * 0.5);
+                  d = `M ${x1} ${y1} L ${x1} ${railY} L ${gutterX} ${railY} C ${gutterX + dx} ${railY}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+                } else if (isSideBySide) {
+                  const dx = Math.max(36, (x2 - x1) * 0.48);
+                  d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+                } else {
+                  d = `M ${x1} ${y1} C ${x1 + 24} ${y1 + 18}, ${x2 - 24} ${y2 - 18}, ${x2} ${y2}`;
+                }
+
+                return (
+                  <g>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={strokeHex}
+                      strokeOpacity={0.16}
+                      strokeWidth={6}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={strokeHex}
+                      strokeOpacity={0.9}
+                      strokeWidth={1.75}
+                      strokeDasharray="5 3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <circle
+                      cx={x1}
+                      cy={y1}
+                      r={6}
+                      fill="none"
+                      stroke={strokeHex}
+                      strokeOpacity={0.35}
+                      strokeWidth={1.5}
+                    />
+                    <circle cx={x1} cy={y1} r={3.5} fill={strokeHex} />
+                    <circle cx={x2} cy={y2} r={3.5} fill={strokeHex} />
+                  </g>
+                );
+              })()}
+            </svg>
+          )}
+
+        {/* Floating Selection Popover */}
+        {selectionPopover && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ top: selectionPopover.top, left: selectionPopover.left }}
+            className="absolute z-40 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white shadow-xl border border-slate-700/80 px-2.5 py-1.5 flex items-center gap-1 flex-wrap max-w-[440px]"
+          >
+            {(['amber', 'blue', 'emerald', 'rose'] as HighlightColor[]).map((color) => (
+              <button
+                key={color}
+                type="button"
+                title={`以${COLOR_STYLES[color].label}划线`}
+                onClick={() => handleQuickHighlight(color)}
+                className="w-6 h-6 rounded-lg hover:bg-white/15 flex items-center justify-center transition-colors"
+              >
+                <span className={`w-3.5 h-3.5 rounded-full ${COLOR_STYLES[color].dot}`} />
+              </button>
+            ))}
+
+            <span className="w-px h-4 bg-slate-700 mx-0.5" />
+
+            <button
+              type="button"
+              onClick={() => openComposerFromSelection('blue')}
+              className="px-2 py-1 rounded-xl hover:bg-white/15 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5 text-blue-400" />
+              <span>写批注</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openEntityComposerFromSelection('person')}
+              title="将选中文本标记为人物词条"
+              className="px-2 py-1 rounded-xl hover:bg-white/15 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              <User className="w-3.5 h-3.5 text-indigo-300" />
+              <span>标人物</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openEntityComposerFromSelection('place')}
+              title="将选中文本标记为地点词条"
+              className="px-2 py-1 rounded-xl hover:bg-white/15 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              <MapPin className="w-3.5 h-3.5 text-orange-300" />
+              <span>标地点</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onAskAiForPassage(selectionPopover.text, 'deep');
+                setSelectionPopover(null);
+              }}
+              className="px-2 py-1 rounded-xl hover:bg-white/15 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span>AI 释义</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(selectionPopover.text);
+                setSelectionPopover(null);
+              }}
+              title="复制"
+              className="p-1 rounded-lg hover:bg-white/15 text-slate-300"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectionPopover(null)}
+              className="p-1 rounded-lg hover:bg-white/15 text-slate-400"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Chapter Header */}
+        <div className="mb-6 pb-5 border-b border-slate-100 dark:border-slate-800/70">
+          <h1 className="text-2xl lg:text-[28px] font-bold font-classical text-slate-900 dark:text-slate-100 tracking-tight">
+            {chapter.chapterTitle}
+          </h1>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-400 dark:text-slate-500">
+            <span>〔{chapter.eraLabel}〕</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-num">共 {chapter.paragraphs.length} 段</span>
+            <span aria-hidden="true">·</span>
+            <span>划选词句即可批注，点击右侧批注卡片可显示定位引导线</span>
+          </div>
+        </div>
+
+        {/* Editorial Column Guide when side marginalia/translation column is active */}
+        {chapterHasSideColumn && (
+          <div className="hidden lg:grid lg:grid-cols-12 items-center mb-3 pb-2 border-b border-slate-100/90 dark:border-slate-800/60 text-[11px]">
+            <div className="lg:col-span-7 lg:pr-7 font-classical tracking-widest text-slate-400 dark:text-slate-500">
+              原文正文
+            </div>
+            <div className="lg:col-span-5 lg:pl-7 lg:border-l lg:border-slate-200/70 dark:lg:border-slate-800/80 font-sans tracking-wider text-slate-400 dark:text-slate-500 flex items-center justify-between">
+              <span>{chapterHasTranslations && prefs.showTranslation ? '白话译文与批注区' : '随文批注与笔记区'}</span>
+              {focusedAnnId && (
+                <span className="text-[11px] text-blue-600 dark:text-blue-400">
+                  已连线定位来源
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Unified Paragraphs List — EVERY paragraph keeps identical left-column styling regardless of annotations */}
+        <div className={chapterHasTranslations && prefs.showTranslation ? 'space-y-3' : 'space-y-2'}>
+          {chapter.paragraphs.map((p) => {
+            const paraAnnotations = annotationsByPara[p.id] || [];
+            const paraEntityMarks = entityMarksByPara[p.id] || [];
+            const bookmark = bookmarksByPara[p.id];
+            const isStarred = Boolean(bookmark?.isStarred);
+            const customTags = bookmark?.customTags || [];
+            const highlights = paraAnnotations.map((a) => ({
+              id: a.id,
+              quote: a.quote,
+              color: a.color,
+            }));
+
+            const inlineCommentIds = (p.segments || [])
+              .filter((s) => s.type === 'comment' && s.commentId)
+              .map((s) => s.commentId!);
+
+            const visibleInlineComments = inlineCommentIds.filter(
+              (cid) => expandedComments[`${p.id}__${cid}`] || prefs.showInlineNotes
+            );
+
+            const visibleScholarNotes = (p.scholarNotes || []).filter(
+              (sn) => expandedScholarNotes[sn.id] || prefs.showInlineNotes
+            );
+
+            const meaningfulTranslation = isMeaningfulTranslation(p.translation) ? p.translation : '';
+            const showDualColumn = prefs.showTranslation && Boolean(meaningfulTranslation);
+
+            const hasSideItems =
+              showDualColumn ||
+              paraAnnotations.length > 0 ||
+              visibleScholarNotes.length > 0;
+
+            const isTracedParagraph = Boolean(
+              focusedEntityTarget && focusedParagraphId === p.id
+            );
+            const isPlaceTrace = focusedEntityTarget?.category === 'place';
+
+            return (
+              <article
+                key={p.id}
+                id={`para-${p.id}`}
+                className="group relative py-1.5 transition-colors"
+              >
+                {/* Floating Hover Micro-Toolbar (zero vertical layout space, keeps all paragraphs uniform) */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`${
+                    addingTagParaId === p.id
+                      ? 'flex'
+                      : 'hidden group-hover:flex group-focus-within:flex'
+                  } items-center gap-1 absolute -top-3.5 ${
+                    chapterHasSideColumn ? 'lg:right-[42%] right-0' : 'right-0'
+                  } z-20 rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 shadow-sm px-2 py-0.5 backdrop-blur-xs text-[11px]`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onToggleBookmarkStar(book.id, chapter.id, p.id)}
+                    title={isStarred ? '取消星标' : '星标收藏'}
+                    className={`h-6 px-1.5 rounded-lg flex items-center gap-1 transition-colors ${
+                      isStarred
+                        ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 font-medium'
+                        : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100/80 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Star className={`w-3 h-3 ${isStarred ? 'fill-current' : ''}`} />
+                    <span>{isStarred ? '已收藏' : '收藏'}</span>
+                  </button>
+
+                  {addingTagParaId === p.id ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (newTagInput.trim()) {
+                          onAddCustomTag(book.id, chapter.id, p.id, newTagInput.trim());
+                        }
+                        setNewTagInput('');
+                        setAddingTagParaId(null);
+                      }}
+                      className="inline-flex items-center"
+                    >
+                      <input
+                        autoFocus
+                        type="text"
+                        value={newTagInput}
+                        onChange={(e) => setNewTagInput(e.target.value)}
+                        onBlur={() => setAddingTagParaId(null)}
+                        placeholder="输入标签…"
+                        className="w-20 h-6 px-2 rounded-lg border border-blue-400 bg-white dark:bg-slate-800 text-[11px] focus:outline-none"
+                      />
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setAddingTagParaId(p.id)}
+                      title="添加标签"
+                      className="h-6 px-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-slate-100/80 dark:hover:bg-slate-800 flex items-center gap-0.5 transition-colors"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>标签</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setComposer({
+                        mode: 'create',
+                        paragraphId: p.id,
+                        quote: (p.originalText || '').slice(0, 60),
+                        note: '',
+                        color: 'blue',
+                        tagsInput: p.topicTags[0] || '',
+                      })
+                    }
+                    className="h-6 px-2 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-slate-100/80 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors"
+                  >
+                    <MessageSquarePlus className="w-3 h-3" />
+                    <span>批注</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEntityComposer(
+                        createEmptyEntityDraft({
+                          paragraphId: p.id,
+                          category: 'person',
+                          domainMode: guessBookDomainMode(book),
+                        })
+                      )
+                    }
+                    title="为本段人物或地点添加释义卡片"
+                    className="h-6 px-2 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100/80 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors"
+                  >
+                    <User className="w-3 h-3 text-indigo-500" />
+                    <span>标词条</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onAskAiForPassage(p.originalText || chapter.chapterTitle, 'deep')}
+                    className="h-6 px-2 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-slate-100/80 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors"
+                  >
+                    <Sparkles className="w-3 h-3 text-[#2563EB]" />
+                    <span>AI 精读</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(
+                        `${p.originalText}\n——${book.title}·${chapter.chapterTitle}`
+                      );
+                      setCopiedParaId(p.id);
+                      setTimeout(() => setCopiedParaId(null), 1500);
+                    }}
+                    title="复制本段"
+                    className="h-6 w-6 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100/80 dark:hover:bg-slate-800 flex items-center justify-center transition-colors"
+                  >
+                    {copiedParaId === p.id ? (
+                      <Check className="w-3 h-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                  </button>
+                </div>
+
+                {/* Uniform Grid Across Entire Chapter */}
+                <div
+                  className={`grid items-stretch ${
+                    chapterHasSideColumn
+                      ? 'grid-cols-1 lg:grid-cols-12'
+                      : 'grid-cols-1 max-w-3xl'
+                  }`}
+                >
+                  {/* LEFT ZONE: Classical Literary Serif Prose + EPUB Illustrations */}
+                  <div
+                    data-para-source={p.id}
+                    onMouseUp={() => handleMouseUp(p.id)}
+                    className={`font-classical text-slate-900 dark:text-slate-100 select-text ${fontSizeClass} ${
+                      chapterHasSideColumn ? 'lg:col-span-7 lg:pr-7' : ''
+                    }`}
+                  >
+                    {p.originalText && (
+                      <p className="relative">
+                        <span
+                          className={`inline-flex items-center gap-1 mr-2 text-[11px] font-mono-num select-none ${
+                            isTracedParagraph
+                              ? isPlaceTrace
+                                ? 'text-orange-600 dark:text-orange-400 font-semibold'
+                                : 'text-indigo-600 dark:text-indigo-400 font-semibold'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          <span>{p.indexLabel}</span>
+                          {isStarred && (
+                            <Star className="w-2.5 h-2.5 text-amber-500 fill-current" />
+                          )}
+                        </span>
+                        {renderSegments(
+                          p,
+                          highlights,
+                          paraEntityMarks,
+                          isTracedParagraph ? (focusedEntityTarget ?? null) : null
+                        )}
+                      </p>
+                    )}
+
+                    {/* Subtle inline custom tags & scholar note triggers only when explicitly added */}
+                    {(customTags.length > 0 || (p.scholarNotes && p.scholarNotes.length > 0)) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-sans text-[11px]">
+                        {customTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50/75 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300"
+                          >
+                            <span>#{tag}</span>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveCustomTag(book.id, chapter.id, p.id, tag)}
+                              className="hover:text-rose-500"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          </span>
+                        ))}
+
+                        {p.scholarNotes &&
+                          p.scholarNotes.map((sn) => {
+                            const isOpen = expandedScholarNotes[sn.id] || prefs.showInlineNotes;
+                            return (
+                              <button
+                                key={sn.id}
+                                type="button"
+                                onClick={() =>
+                                  setExpandedScholarNotes((prev) => ({
+                                    ...prev,
+                                    [sn.id]: !isOpen,
+                                  }))
+                                }
+                                className={`px-2 py-0.5 rounded-lg transition-colors ${
+                                  isOpen
+                                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium'
+                                    : 'text-blue-600 dark:text-blue-400 hover:underline'
+                                }`}
+                              >
+                                {sn.source}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    )}
+
+                    {/* EPUB / Book Illustrations */}
+                    {p.images && p.images.length > 0 && (
+                      <div className="my-3 space-y-2.5">
+                        {p.images.map((img, iIdx) => (
+                          <figure
+                            key={iIdx}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setZoomImage(img);
+                            }}
+                            className="rounded-2xl overflow-hidden border border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/60 p-2 cursor-zoom-in hover:border-blue-300 transition-colors"
+                          >
+                            <img
+                              src={img.src}
+                              alt={img.alt || '书籍插图'}
+                              loading="lazy"
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              className="max-h-[460px] w-auto mx-auto rounded-xl object-contain"
+                            />
+                            {img.alt && (
+                              <figcaption className="mt-1.5 text-center text-xs font-sans text-slate-400">
+                                {img.alt}
+                              </figcaption>
+                            )}
+                          </figure>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Expanded Inline Comments */}
+                    {visibleInlineComments.length > 0 && (
+                      <div className="mt-2.5 space-y-1.5 font-sans">
+                        {visibleInlineComments.map((cid) => {
+                          const c = book.inlineComments[cid];
+                          if (!c) return null;
+                          return (
+                            <div
+                              key={cid}
+                              className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                            >
+                              <span className="font-semibold text-blue-700 dark:text-blue-400 mr-1.5">
+                                〔{c.author}〕
+                              </span>
+                              <span>{c.content}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* RIGHT ZONE: Distinct Modern Sans-Serif Marginalia & Translation Column */}
+                  {chapterHasSideColumn && (
+                    <div
+                      className={`lg:col-span-5 lg:pl-7 lg:border-l lg:border-slate-200/70 dark:lg:border-slate-800/80 font-sans ${
+                        hasSideItems ? 'mt-2.5 lg:mt-0 space-y-2.5' : ''
+                      }`}
+                    >
+                      {showDualColumn && (
+                        <div
+                          onMouseUp={() => handleMouseUp(p.id)}
+                          className={`text-slate-600 dark:text-slate-300 select-text ${translationFontClass}`}
+                        >
+                          {meaningfulTranslation}
+                        </div>
+                      )}
+
+                      {visibleScholarNotes.map((sn) => (
+                        <div
+                          key={sn.id}
+                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {sn.source} · {sn.title}
+                            </span>
+                            <span>{sn.author}</span>
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {sn.content}
+                          </p>
+                        </div>
+                      ))}
+
+                      {paraAnnotations.map((ann) => {
+                        const style = COLOR_STYLES[ann.color] || COLOR_STYLES.amber;
+                        const isFocused = focusedAnnId === ann.id;
+                        const isJumpMatch = isFocused && focusedAnnotationId === ann.id;
+                        const isDimmed = Boolean(focusedAnnId && !isFocused);
+                        return (
+                          <div
+                            key={ann.id}
+                            data-ann-card={ann.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFocusedAnnId((prev) => (prev === ann.id ? null : ann.id));
+                            }}
+                            title="点击显示与原文之间的定位引导线"
+                            className={`rounded-xl border px-3.5 py-2.5 cursor-pointer transition-all ${style.card} ${
+                              isFocused
+                                ? 'ring-2 ring-blue-500/90 shadow-md'
+                                : isDimmed
+                                  ? 'opacity-65 hover:opacity-100 hover:shadow-sm'
+                                  : 'hover:shadow-sm'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                                <span className={`w-2 h-2 rounded-full ${style.dot}`} />
+                                <span className={style.badge}>批注笔记</span>
+                                {isJumpMatch && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-medium">
+                                    回溯定位
+                                  </span>
+                                )}
+                                {ann.tags.length > 0 && (
+                                  <span className="text-slate-400 font-normal">
+                                    · {ann.tags.join(' · ')}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="flex items-center gap-0.5 shrink-0"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setComposer({
+                                      mode: 'edit',
+                                      annotationId: ann.id,
+                                      paragraphId: p.id,
+                                      quote: ann.quote,
+                                      note: ann.note,
+                                      color: ann.color,
+                                      tagsInput: ann.tags.join(' '),
+                                    })
+                                  }
+                                  title="编辑批注"
+                                  className="p-1 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteAnnotation(ann.id)}
+                                  title="删除批注"
+                                  className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {ann.quote && (
+                              <div className="mt-1.5 rounded-lg bg-white/65 dark:bg-slate-900/45 px-2.5 py-1.5 font-classical text-[12px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                                “{ann.quote}”
+                              </div>
+                            )}
+                            {ann.note && (
+                              <div className="mt-1.5 font-sans text-[13px] text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
+                                {ann.note}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+
+        {/* Bottom Chapter Pagination */}
+        <div className="mt-10 pt-6 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4">
+          {prevChapter ? (
+            <button
+              type="button"
+              onClick={() => onSelectChapter(book.id, prevChapter.id)}
+              className="px-4 py-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700 hover:border-blue-400 hover:bg-[#EEF4FF]/60 dark:hover:bg-blue-950/30 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+            >
+              <ChevronLeft className="w-4 h-4 text-blue-600" />
+              <span>上一篇：{prevChapter.chapterTitle}</span>
+            </button>
+          ) : (
+            <div />
+          )}
+
+          {nextChapter ? (
+            <button
+              type="button"
+              onClick={() => onSelectChapter(book.id, nextChapter.id)}
+              className="px-4 py-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700 hover:border-blue-400 hover:bg-[#EEF4FF]/60 dark:hover:bg-blue-950/30 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors"
+            >
+              <span>下一篇：{nextChapter.chapterTitle}</span>
+              <ChevronRight className="w-4 h-4 text-blue-600" />
+            </button>
+          ) : (
+            <div />
+          )}
+        </div>
+        </div>
+      </div>
+
+      {/* Image Lightbox Modal */}
+      {zoomImage && (
+        <div
+          onClick={() => setZoomImage(null)}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-6 cursor-zoom-out"
+        >
+          <div className="relative max-w-4xl max-h-[90vh] flex flex-col items-center gap-3">
+            <img
+              src={zoomImage.src}
+              alt={zoomImage.alt || '插图放大预览'}
+              referrerPolicy="no-referrer"
+              className="max-h-[82vh] w-auto rounded-2xl shadow-2xl object-contain bg-white"
+            />
+            {zoomImage.alt && (
+              <p className="text-xs text-slate-200">{zoomImage.alt}</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Entity Detail Modal (Compact Editorial Card) */}
+      {viewedEntity && (
+        <div
+          onClick={() => setViewedEntity(null)}
+          className="fixed inset-0 z-50 bg-slate-950/30 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          {(() => {
+            const isUser = viewedEntity.source === 'user';
+            const category: EntityCategory = isUser
+              ? viewedEntity.mark.category
+              : viewedEntity.entity.category || 'person';
+            const isPlace = category === 'place';
+            const domainMode: EntityDomainMode = isUser
+              ? normalizeDomainMode(viewedEntity.mark.domainMode)
+              : 'classic';
+            const name = isUser ? viewedEntity.mark.name : viewedEntity.entity.name;
+            const subLabel = isUser
+              ? isPlace
+                ? viewedEntity.mark.subLabel
+                : getPersonStatusNote(viewedEntity.mark)
+              : viewedEntity.entity.eraOrDates;
+            const role = isUser ? viewedEntity.mark.role : viewedEntity.entity.role;
+            const bio = isUser ? viewedEntity.mark.bio : viewedEntity.entity.bio;
+            const calLabel = isUser
+              ? formatCalendarLabel(viewedEntity.mark.calendar, viewedEntity.mark.calendarDetail)
+              : '';
+            const courtesyName = isUser ? viewedEntity.mark.courtesyName : '';
+            const birthText = isUser
+              ? formatLifeDate(
+                  viewedEntity.mark.birthYear,
+                  viewedEntity.mark.birthMonth,
+                  viewedEntity.mark.birthDay,
+                  viewedEntity.mark.birthEra,
+                  viewedEntity.mark.calendar
+                )
+              : '';
+            const deathText = isUser
+              ? formatLifeDate(
+                  viewedEntity.mark.deathYear,
+                  viewedEntity.mark.deathMonth,
+                  viewedEntity.mark.deathDay,
+                  viewedEntity.mark.deathEra,
+                  viewedEntity.mark.calendar
+                )
+              : '';
+
+            return (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="max-w-sm w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-4 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <span
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                        isPlace
+                          ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400'
+                          : isUser
+                            ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {isPlace ? <MapPin className="w-3.5 h-3.5" /> : <User className="w-3.5 h-3.5" />}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium flex flex-wrap items-center gap-1 text-slate-400 dark:text-slate-500">
+                        <span
+                          className={
+                            isPlace
+                              ? 'text-orange-600 dark:text-orange-400'
+                              : isUser
+                                ? 'text-indigo-600 dark:text-indigo-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                          }
+                        >
+                          {isPlace ? '地点' : isUser ? '人物' : '典籍人物'}
+                        </span>
+                        {isUser && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{domainMode === 'fiction' ? '小说' : '古籍'}</span>
+                          </>
+                        )}
+                        {calLabel && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{calLabel}</span>
+                          </>
+                        )}
+                        {subLabel && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums font-mono-num">{subLabel}</span>
+                          </>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-baseline gap-1.5 mt-0.5">
+                        <h3 className="text-base font-bold font-classical text-slate-900 dark:text-slate-100 leading-snug">
+                          {name}
+                        </h3>
+                        {courtesyName && (
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            {courtesyName}
+                          </span>
+                        )}
+                      </div>
+                      {role && (
+                        <p
+                          className={`text-xs font-medium mt-0.5 ${
+                            isPlace
+                              ? 'text-orange-700 dark:text-orange-400'
+                              : 'text-blue-600 dark:text-blue-400'
+                          }`}
+                        >
+                          {role}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setViewedEntity(null)}
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {!isPlace && (birthText || deathText) && (
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 text-[11px] tabular-nums font-mono-num text-slate-700 dark:text-slate-200 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    {calLabel && (
+                      <span className="font-sans font-medium text-indigo-600 dark:text-indigo-400">
+                        {calLabel}
+                      </span>
+                    )}
+                    {birthText && <span>生于：{birthText}</span>}
+                    {deathText && <span>逝于：{deathText}</span>}
+                  </div>
+                )}
+
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
+                  {bio || (isPlace ? '暂无详细备注，可点击编辑或让 AI 考证。' : '暂无详细备注，可点击编辑或让 AI 考据。')}
+                </p>
+
+                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  {isUser ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const mark = viewedEntity.mark;
+                          setViewedEntity(null);
+                          setEntityComposer(draftFromUserEntityMark(mark));
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>编辑</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const id = viewedEntity.mark.id;
+                          setViewedEntity(null);
+                          await onDeleteEntityMark(id);
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-1 transition-colors"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>删除</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div />
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewedEntity(null);
+                      onAskAiForPassage(
+                        isPlace
+                          ? `请结合《${book.title}·${chapter.chapterTitle}》背景，考证地点「${name}」的设定/地望与相关剧情或沿革。`
+                          : `请结合《${book.title}·${chapter.chapterTitle}》背景，深度介绍「${name}」的生平设定、人物关系与作用。`,
+                        'glossary'
+                      );
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-white text-xs font-medium flex items-center gap-1 transition-colors ${
+                      isPlace
+                        ? 'bg-orange-600 hover:bg-orange-700'
+                        : 'bg-blue-600 hover:bg-blue-700'
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>{isPlace ? 'AI 考证' : 'AI 考据'}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Entity Mark Composer Modal (Create / Edit Person or Place) */}
+      <EntityComposerModal
+        draft={entityComposer}
+        onChange={setEntityComposer}
+        onClose={() => setEntityComposer(null)}
+        onSave={handleSaveEntityComposer}
+        bookTitle={book.title}
+        chapterTitle={chapter.chapterTitle}
+        contextText={
+          entityComposer
+            ? chapter.paragraphs.find((p) => p.id === entityComposer.paragraphId)?.originalText || ''
+            : ''
+        }
+      />
+
+      {/* Annotation Composer Modal */}
+      {composer && (
+        <div
+          onClick={() => setComposer(null)}
+          className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveComposer}
+            className="max-w-lg w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {composer.mode === 'edit' ? '编辑读书批注' : '添加读书批注'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setComposer(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                摘录词句
+              </label>
+              <textarea
+                rows={2}
+                required
+                value={composer.quote}
+                onChange={(e) => setComposer({ ...composer, quote: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                批注色标
+              </label>
+              <div className="flex items-center gap-2">
+                {(['amber', 'blue', 'emerald', 'rose'] as HighlightColor[]).map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    onClick={() => setComposer({ ...composer, color })}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                      composer.color === color
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className={`w-3 h-3 rounded-full ${COLOR_STYLES[color].dot}`} />
+                    <span>{COLOR_STYLES[color].label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                批注心得
+              </label>
+              <textarea
+                rows={4}
+                value={composer.note}
+                onChange={(e) => setComposer({ ...composer, note: e.target.value })}
+                placeholder="写下你的感悟、考据或疑问…"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 leading-relaxed"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                批注标签（空格或逗号分隔）
+              </label>
+              <input
+                type="text"
+                value={composer.tagsInput}
+                onChange={(e) => setComposer({ ...composer, tagsInput: e.target.value })}
+                placeholder="例如：名分制度 历史启示"
+                className="w-full h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setComposer(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shadow-sm transition-colors"
+              >
+                保存批注
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </section>
+  );
+};
