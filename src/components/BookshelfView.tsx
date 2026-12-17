@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   FileText,
@@ -124,6 +124,19 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const [pasteText, setPasteText] = useState('');
   const [useAiSplit, setUseAiSplit] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  // Prevent browser/WebView2 from navigating to dropped files outside the dropzone
+  useEffect(() => {
+    const preventDropNav = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener('dragover', preventDropNav);
+    window.addEventListener('drop', preventDropNav);
+    return () => {
+      window.removeEventListener('dragover', preventDropNav);
+      window.removeEventListener('drop', preventDropNav);
+    };
+  }, []);
 
   const statsByBook = useMemo(() => {
     const map: Record<string, { annotations: number; stars: number }> = {};
@@ -621,17 +634,30 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) handleFileSelected(f);
+                      e.target.value = '';
                     }}
                   />
 
                   <div
-                    onDragOver={(e) => {
+                    onDragEnter={(e) => {
                       e.preventDefault();
+                      e.stopPropagation();
                       setDragActive(true);
                     }}
-                    onDragLeave={() => setDragActive(false)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+                      setDragActive(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDragActive(false);
+                    }}
                     onDrop={(e) => {
                       e.preventDefault();
+                      e.stopPropagation();
                       setDragActive(false);
                       const f = e.dataTransfer.files?.[0];
                       if (f) handleFileSelected(f);
