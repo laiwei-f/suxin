@@ -316,6 +316,9 @@ function ReaderWorkspace() {
         onLogin={store.handleLogin}
         onLogout={store.handleLogout}
         entityCount={totalEntityCount}
+        cacheSizeBytes={store.cacheSizeBytes}
+        onRefreshCacheSize={store.refreshCacheSize}
+        onClearCache={store.clearReaderCache}
       />
 
       {store.syncNotice && (
@@ -422,6 +425,7 @@ function ReaderWorkspace() {
               onAddCustomBook={store.addCustomBook}
               onDeleteCustomBook={store.deleteCustomBook}
               desktopDataDir={store.desktopDataDir}
+              onClearCache={store.clearReaderCache}
             />
           )}
           {activeTab === 'chronicle' && (

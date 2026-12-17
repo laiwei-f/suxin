@@ -360,3 +360,26 @@ export async function deleteDesktopBook(bookId: string): Promise<void> {
   revokeDesktopBookUrls(bookId);
   await tauriInvoke('delete_book_dir', { bookId });
 }
+
+export interface DesktopCacheCleanupResult {
+  freedBytes: number;
+  remainingBytes: number;
+}
+
+export async function getDesktopCacheSizeBytes(): Promise<number> {
+  if (!getInvoke()) return 0;
+  try {
+    return await tauriInvoke<number>('get_cache_size_bytes');
+  } catch {
+    return 0;
+  }
+}
+
+export async function clearDesktopCache(): Promise<DesktopCacheCleanupResult | null> {
+  if (!getInvoke()) return null;
+  try {
+    return await tauriInvoke<DesktopCacheCleanupResult>('clear_app_cache');
+  } catch {
+    return null;
+  }
+}

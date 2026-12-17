@@ -1,6 +1,7 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use serde::Serialize;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -8,6 +9,13 @@ use std::sync::OnceLock;
 use tauri::Manager;
 
 static DATA_DIR_CACHE: OnceLock<PathBuf> = OnceLock::new();
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheCleanupResult {
+    freed_bytes: u64,
+    remaining_bytes: u64,
+}
 
 fn is_dir_writable(dir: &Path) -> bool {
     if fs::create_dir_all(dir).is_err() {
@@ -195,6 +203,154 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn collect_webview_cache_dirs(app: &tauri::AppHandle, include_indexeddb: bool) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(local_dir) = app.path().app_local_data_dir() {
+        let eb = local_dir.join("EBWebView");
+        if eb.exists() {
+            let candidates = [
+                eb.join("Default").join("Cache"),
+                eb.join("Default").join("Code Cache"),
+                eb.join("Default").join("GPUCache"),
+                eb.join("Default").join("DawnGraphiteCache"),
+                eb.join("Default").join("DawnWebGPUCache"),
+                eb.join("Default").join("Service Worker").join("CacheStorage"),
+                eb.join("Default").join("Service Worker").join("ScriptCache"),
+                eb.join("GrShaderCache"),
+                eb.join("ShaderCache"),
+                eb.join("GraphiteDawnCache"),
+            ];
+            for c in candidates {
+                if c.exists() {
+                    dirs.push(c);
+                }
+            }
+            if include_indexeddb {
+                let idb = eb.join("Default").join("IndexedDB");
+                if idb.exists() {
+                    dirs.push(idb);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+fn measure_dir_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total += measure_dir_bytes(&p);
+        } else if let Ok(meta) = p.metadata() {
+            total += meta.len();
+        }
+    }
+    total
+}
+
+fn clean_dir_best_effort(dir: &Path) -> u64 {
+    let mut freed = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            freed += clean_dir_best_effort(&p);
+            let _ = fs::remove_dir(&p);
+        } else {
+            let len = p.metadata().map(|m| m.len()).unwrap_or(0);
+            if fs::remove_file(&p).is_ok() {
+                freed += len;
+            }
+        }
+    }
+    freed
+}
+
+fn clean_tmp_files_in_data(dir: &Path) -> u64 {
+    let mut freed = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            freed += clean_tmp_files_in_data(&p);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("tmp") {
+            let len = p.metadata().map(|m| m.len()).unwrap_or(0);
+            if fs::remove_file(&p).is_ok() {
+                freed += len;
+            }
+        }
+    }
+    freed
+}
+
+fn measure_tmp_files_in_data(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total += measure_tmp_files_in_data(&p);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("tmp") {
+            total += p.metadata().map(|m| m.len()).unwrap_or(0);
+        }
+    }
+    total
+}
+
+fn has_portable_data_initialized(data_dir: &Path) -> bool {
+    data_dir.join("prefs.json").exists() || data_dir.join("annotations.json").exists()
+}
+
+fn should_auto_clean_on_exit(app: &tauri::AppHandle) -> bool {
+    let Ok(data_dir) = resolve_data_dir(app) else {
+        return true;
+    };
+    let prefs_path = data_dir.join("prefs.json");
+    let Ok(raw) = fs::read_to_string(prefs_path) else {
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return true;
+    };
+    val.get("autoCleanCache")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+fn perform_cache_cleanup(app: &tauri::AppHandle) -> CacheCleanupResult {
+    let mut freed = 0u64;
+    let mut remaining = 0u64;
+
+    let include_idb = match resolve_data_dir(app) {
+        Ok(data_dir) => {
+            freed += clean_tmp_files_in_data(&data_dir);
+            remaining += measure_tmp_files_in_data(&data_dir);
+            has_portable_data_initialized(&data_dir)
+        }
+        Err(_) => false,
+    };
+
+    for dir in collect_webview_cache_dirs(app, include_idb) {
+        freed += clean_dir_best_effort(&dir);
+        remaining += measure_dir_bytes(&dir);
+    }
+
+    CacheCleanupResult {
+        freed_bytes: freed,
+        remaining_bytes: remaining,
+    }
+}
+
 #[tauri::command]
 fn get_data_dir(app: tauri::AppHandle) -> Result<String, String> {
     let dir = resolve_data_dir(&app)?;
@@ -301,8 +457,29 @@ fn read_binary_base64(app: tauri::AppHandle, rel_path: String) -> Result<Option<
     Ok(Some(base64_encode(&bytes)))
 }
 
+#[tauri::command]
+fn get_cache_size_bytes(app: tauri::AppHandle) -> Result<u64, String> {
+    let mut total = 0u64;
+    let include_idb = match resolve_data_dir(&app) {
+        Ok(data_dir) => {
+            total += measure_tmp_files_in_data(&data_dir);
+            has_portable_data_initialized(&data_dir)
+        }
+        Err(_) => false,
+    };
+    for dir in collect_webview_cache_dirs(&app, include_idb) {
+        total += measure_dir_bytes(&dir);
+    }
+    Ok(total)
+}
+
+#[tauri::command]
+fn clear_app_cache(app: tauri::AppHandle) -> Result<CacheCleanupResult, String> {
+    Ok(perform_cache_cleanup(&app))
+}
+
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_data_dir,
             read_json_file,
@@ -311,8 +488,18 @@ fn main() {
             list_dir_files,
             delete_book_dir,
             write_binary_base64,
-            read_binary_base64
+            read_binary_base64,
+            get_cache_size_bytes,
+            clear_app_cache
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if should_auto_clean_on_exit(app_handle) {
+                let _ = perform_cache_cleanup(app_handle);
+            }
+        }
+    });
 }

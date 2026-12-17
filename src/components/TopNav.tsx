@@ -11,8 +11,10 @@ import {
   Search,
   SlidersHorizontal,
   Sun,
+  Trash2,
   Users,
 } from 'lucide-react';
+import { isTauriRuntime } from '../lib/apiClient';
 import { ActiveTab, FontSizeOption, PaperTheme, ReaderPreferences } from '../types/reader';
 
 interface TopNavProps {
@@ -26,6 +28,9 @@ interface TopNavProps {
   onLogin: () => void;
   onLogout: () => void;
   entityCount: number;
+  cacheSizeBytes?: number;
+  onRefreshCacheSize?: () => void;
+  onClearCache?: () => Promise<void>;
 }
 
 export const TopNav: React.FC<TopNavProps> = ({
@@ -39,9 +44,20 @@ export const TopNav: React.FC<TopNavProps> = ({
   onLogin,
   onLogout,
   entityCount,
+  cacheSizeBytes = 0,
+  onRefreshCacheSize,
+  onClearCache,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+  const inDesktop = isTauriRuntime();
+
+  const formatSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
 
   const navItems: { id: ActiveTab; label: string }[] = [
     { id: 'reader', label: '典籍精读' },
@@ -120,8 +136,10 @@ export const TopNav: React.FC<TopNavProps> = ({
           <button
             type="button"
             onClick={() => {
-              setSettingsOpen((v) => !v);
+              const next = !settingsOpen;
+              setSettingsOpen(next);
               setUserMenuOpen(false);
+              if (next) onRefreshCacheSize?.();
             }}
             title="排版与纸面色调"
             className="h-9 w-9 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors"
@@ -236,7 +254,64 @@ export const TopNav: React.FC<TopNavProps> = ({
                       />
                     </button>
                   </label>
+
+                  {inDesktop && (
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span className="text-xs text-slate-700 dark:text-slate-300">
+                        关闭程序后自动清理缓存
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePrefs({
+                            autoCleanCache: prefs.autoCleanCache === false,
+                          })
+                        }
+                        className={`w-9 h-5 rounded-full transition-colors p-0.5 ${
+                          prefs.autoCleanCache !== false
+                            ? 'bg-[#2563EB]'
+                            : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`block w-4 h-4 rounded-full bg-white transition-transform ${
+                            prefs.autoCleanCache !== false
+                              ? 'translate-x-4'
+                              : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                  )}
                 </div>
+
+                {onClearCache && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      disabled={clearingCache}
+                      onClick={async () => {
+                        setClearingCache(true);
+                        try {
+                          await onClearCache();
+                        } finally {
+                          setClearingCache(false);
+                        }
+                      }}
+                      className="w-full h-8 px-3 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-between transition-colors disabled:opacity-50"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Trash2 className="w-3.5 h-3.5 text-slate-400" />
+                        <span>{clearingCache ? '清理中…' : '一键清理缓存'}</span>
+                      </span>
+                      {inDesktop && (
+                        <span className="text-[11px] font-mono-num text-slate-400">
+                          {formatSize(cacheSizeBytes)}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

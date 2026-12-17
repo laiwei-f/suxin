@@ -31,7 +31,9 @@ import {
 } from '../lib/localBookDb';
 import { isTauriRuntime } from '../lib/apiClient';
 import {
+  clearDesktopCache,
   deleteDesktopBook,
+  getDesktopCacheSizeBytes,
   getDesktopDataDir,
   loadDesktopBooks,
   readDesktopJsonOptional,
@@ -72,6 +74,7 @@ const DEFAULT_PREFS: ReaderPreferences = {
   showTranslation: true,
   showInlineNotes: true,
   paperTheme: 'clean',
+  autoCleanCache: true,
 };
 
 function toSlugId(prefix: string): string {
@@ -106,6 +109,7 @@ export function useReaderStore() {
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [desktopReady, setDesktopReady] = useState(!isTauriRuntime());
   const [desktopDataDir, setDesktopDataDir] = useState<string | null>(null);
+  const [cacheSizeBytes, setCacheSizeBytes] = useState<number>(0);
 
   const [annotations, setAnnotations] = useState<AnnotationItem[]>(() =>
     readLocal<AnnotationItem[]>(LS_KEYS.annotations, DEFAULT_STARTER_ANNOTATIONS)
@@ -260,9 +264,12 @@ export function useReaderStore() {
             }
 
             if (diskPrefs) {
-              setPrefs(diskPrefs);
+              setPrefs({ ...DEFAULT_PREFS, ...diskPrefs });
             } else {
-              const initPrefs = readLocal<ReaderPreferences>(LS_KEYS.prefs, DEFAULT_PREFS);
+              const initPrefs = {
+                ...DEFAULT_PREFS,
+                ...readLocal<ReaderPreferences>(LS_KEYS.prefs, DEFAULT_PREFS),
+              };
               setPrefs(initPrefs);
               await writeDesktopJson('prefs.json', initPrefs);
             }
@@ -279,6 +286,8 @@ export function useReaderStore() {
               }
             }
             setCustomBooks(books);
+            const cSize = await getDesktopCacheSizeBytes();
+            setCacheSizeBytes(cSize);
           } finally {
             setDesktopReady(true);
           }
@@ -1241,6 +1250,78 @@ export function useReaderStore() {
     [user]
   );
 
+  const refreshCacheSize = useCallback(async () => {
+    if (isTauriRuntime()) {
+      const bytes = await getDesktopCacheSizeBytes();
+      setCacheSizeBytes(bytes);
+    }
+  }, []);
+
+  const clearReaderCache = useCallback(async () => {
+    const formatSize = (bytes: number) => {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    };
+
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const names = await window.caches.keys();
+        await Promise.all(names.map((n) => window.caches.delete(n)));
+      }
+
+      if (isTauriRuntime()) {
+        // Ensure all portable JSON files in data/ are up to date before clearing WebView2 caches
+        await Promise.all([
+          writeDesktopJson('prefs.json', prefs),
+          !user ? writeDesktopJson('annotations.json', annotations) : Promise.resolve(),
+          !user ? writeDesktopJson('bookmarks.json', bookmarks) : Promise.resolve(),
+          !user ? writeDesktopJson('entity_marks.json', entityMarks) : Promise.resolve(),
+          !user ? writeDesktopJson('ai_history.json', aiHistory) : Promise.resolve(),
+        ]);
+
+        // Clear redundant WebView2 local copies since canonical data lives in data/
+        if (!user) {
+          try {
+            Object.values(LS_KEYS).forEach((k) => localStorage.removeItem(k));
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          await new Promise<void>((resolve) => {
+            const req = indexedDB.deleteDatabase('suxin_reader_bookshelf_db');
+            req.onsuccess = () => resolve();
+            req.onerror = () => resolve();
+            req.onblocked = () => resolve();
+          });
+        } catch {
+          // ignore
+        }
+
+        const res = await clearDesktopCache();
+        if (res) {
+          setCacheSizeBytes(res.remainingBytes);
+          const msg =
+            res.freedBytes > 0
+              ? `已清理 ${formatSize(res.freedBytes)} 缓存（书籍与批注完整保留）`
+              : res.remainingBytes > 0
+                ? '运行中占用的系统缓存将在关闭程序后自动清理（书籍与批注完整保留）'
+                : '缓存已是最新清空状态';
+          setSyncNotice(msg);
+        } else {
+          setSyncNotice('已清理临时缓存（书籍与批注完整保留）');
+        }
+      } else {
+        setSyncNotice('已清理网页临时缓存（本地书库与批注完整保留）');
+      }
+      window.setTimeout(() => setSyncNotice(null), 4000);
+    } catch {
+      setSyncNotice('缓存清理已完成');
+      window.setTimeout(() => setSyncNotice(null), 3000);
+    }
+  }, [aiHistory, annotations, bookmarks, entityMarks, prefs, user]);
+
   const allBooks: BookData[] = [...BUILTIN_BOOKS, ...customBooks];
 
   return {
@@ -1249,6 +1330,9 @@ export function useReaderStore() {
     authLoading,
     syncNotice,
     desktopDataDir,
+    cacheSizeBytes,
+    refreshCacheSize,
+    clearReaderCache,
     handleLogin,
     handleLogout,
     allBooks,

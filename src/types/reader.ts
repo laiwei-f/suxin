@@ -157,4 +157,5 @@ export interface ReaderPreferences {
   showTranslation: boolean;
   showInlineNotes: boolean;
   paperTheme: PaperTheme;
+  autoCleanCache?: boolean;
 }

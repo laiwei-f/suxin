@@ -57,6 +57,7 @@ interface BookshelfViewProps {
   }) => Promise<{ bookId: string; chapterId: string }>;
   onDeleteCustomBook: (bookId: string) => Promise<void>;
   desktopDataDir?: string | null;
+  onClearCache?: () => Promise<void>;
 }
 
 const COVER_PALETTES: Record<
@@ -105,6 +106,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onAddCustomBook,
   onDeleteCustomBook,
   desktopDataDir,
+  onClearCache,
 }) => {
   const [filter, setFilter] = useState<'all' | 'classic' | 'custom'>('all');
   const [search, setSearch] = useState('');
@@ -126,6 +128,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const [pasteText, setPasteText] = useState('');
   const [useAiSplit, setUseAiSplit] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [cleaningCache, setCleaningCache] = useState(false);
 
   // Prevent browser/WebView2 from navigating to dropped files outside the dropzone
   useEffect(() => {
@@ -339,7 +342,31 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onClearCache && (
+            <button
+              type="button"
+              disabled={cleaningCache}
+              onClick={async () => {
+                setCleaningCache(true);
+                try {
+                  await onClearCache();
+                } finally {
+                  setCleaningCache(false);
+                }
+              }}
+              title="清理运行时临时文件与网页缓存，不会删除书籍和批注"
+              className="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              {cleaningCache ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" />
+              )}
+              <span>{cleaningCache ? '清理中…' : '清理缓存'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
