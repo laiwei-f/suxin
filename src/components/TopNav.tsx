@@ -10,6 +10,7 @@ import {
   Moon,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
   Users,
@@ -31,6 +32,8 @@ interface TopNavProps {
   cacheSizeBytes?: number;
   onRefreshCacheSize?: () => void;
   onClearCache?: () => Promise<void>;
+  onOpenAiConfig?: () => void;
+  aiConfigured?: boolean;
 }
 
 export const TopNav: React.FC<TopNavProps> = ({
@@ -47,6 +50,8 @@ export const TopNav: React.FC<TopNavProps> = ({
   cacheSizeBytes = 0,
   onRefreshCacheSize,
   onClearCache,
+  onOpenAiConfig,
+  aiConfigured = false,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -284,6 +289,38 @@ export const TopNav: React.FC<TopNavProps> = ({
                     </label>
                   )}
                 </div>
+
+                {inDesktop && onOpenAiConfig && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        onOpenAiConfig();
+                      }}
+                      className="w-full h-8 px-3 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 hover:bg-[#EEF4FF] dark:hover:bg-blue-950/40 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center justify-between transition-colors"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400" />
+                        <span>AI 接口配置</span>
+                      </span>
+                      <span
+                        className={`text-[11px] flex items-center gap-1 ${
+                          aiConfigured
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            aiConfigured ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                          }`}
+                        />
+                        {aiConfigured ? '已配置' : '未配置'}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 {onClearCache && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800">

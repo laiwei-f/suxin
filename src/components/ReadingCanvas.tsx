@@ -128,6 +128,7 @@ interface ReadingCanvasProps {
   onExportChapterMarkdown: () => void;
   onOpenMindMap: () => void;
   onSelectChapter: (bookId: string, chapterId: string) => void;
+  onJumpToParagraph?: (bookId: string, chapterId: string, paragraphId: string) => void;
   focusedParagraphId?: string | null;
   focusedAnnotationId?: string | null;
   focusedEntityTarget?: { id: string; name: string; category: EntityCategory } | null;
@@ -196,6 +197,117 @@ function isMeaningfulTranslation(t?: string): boolean {
   if (s.includes('本地导入原文，可划选句段')) return false;
   if (s.includes('手动分段导入，可在阅读界面')) return false;
   return true;
+}
+
+const INBODY_CHAPTER_HEADING_RE =
+  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回卷节篇幕集部](?:[\s　:：、.\-—].*)?|卷\s*[零一二三四五六七八九十百千万0-9]+(?:[\s　:：、.\-—].*)?|(?:序章|序言|引言|引子|楔子|终章|尾声|番外)(?:[\s　:：、.\-—].*)?|(?:Chapter|Part|Book|Section)\s+[0-9IVXLC]+.*|#{1,3}\s+.+)$/i;
+
+const CONTENTS_PAGE_TITLE_RE =
+  /^(?:contents|table\s+of\s+contents|目\s*录|总\s*目|篇\s*目)$/i;
+
+const CONTENTS_MAJOR_ENTRY_RE =
+  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[部卷篇章]|卷\s*[零一二三四五六七八九十百千万0-9]+|外传|番外|后记|附录|尾声|终章|(?:Part|Book|Volume|Chapter|Appendix|Afterword)\b)/i;
+
+const CONTENTS_MINOR_ENTRY_RE =
+  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[话节回幕]|序章|序言|引子|楔子|间章|幕间|Prologue\b|Interlude\b)/i;
+
+const MERGED_LEGACY_TOC_LINE_RE =
+  /^(序章|序言|引子|楔子|终章|尾声)\s+(第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回卷节篇话].*)$/;
+
+function isContentsChapter(chapter: ChapterData): boolean {
+  if (chapter.isContentsPage) return true;
+  const nonEmpty = chapter.paragraphs.filter((p) => (p.originalText || '').trim().length > 0);
+  if (nonEmpty.length < 3) return false;
+  const linkedCount = nonEmpty.filter((p) => Boolean(p.linkTarget?.chapterId)).length;
+  if (linkedCount >= 3 && linkedCount / nonEmpty.length >= 0.5) return true;
+  const firstText = (nonEmpty[0].originalText || '').trim();
+  const hasContentsTitle =
+    CONTENTS_PAGE_TITLE_RE.test((chapter.chapterTitle || '').trim()) ||
+    CONTENTS_PAGE_TITLE_RE.test(firstText);
+  if (!hasContentsTitle) return false;
+  const shortNonSentenceCount = nonEmpty.filter((p) => {
+    const t = (p.originalText || '').trim();
+    return t.length <= 60 && !/[。]/.test(t);
+  }).length;
+  return shortNonSentenceCount / nonEmpty.length >= 0.75;
+}
+
+function normalizeMatchTitle(raw: string): string {
+  return raw
+    .replace(/[\s\u3000\u00A0]+/g, '')
+    .replace(/[「」『』《》“”"'‘’:：·—\-、，,.。]/g, '')
+    .toLowerCase();
+}
+
+function resolveTocEntryTarget(
+  text: string,
+  explicitTarget: { chapterId: string; paragraphId?: string } | undefined,
+  book: BookData,
+  currentChapterId: string
+): { chapterId: string; paragraphId?: string } | null {
+  if (explicitTarget?.chapterId) {
+    const exists = book.chapters.some((c) => c.id === explicitTarget.chapterId);
+    if (exists) return explicitTarget;
+  }
+
+  const normLabel = normalizeMatchTitle(text);
+  if (!normLabel) return null;
+
+  const candidates = book.chapters.filter((c) => c.id !== currentChapterId);
+
+  // 1. Exact normalized chapter title match
+  const exact = candidates.find((c) => normalizeMatchTitle(c.chapterTitle) === normLabel);
+  if (exact) return { chapterId: exact.id };
+
+  // 2. Partial match (prefer shortest matching title to avoid accidental broad hits)
+  let best: { chapter: ChapterData; score: number } | null = null;
+  for (const ch of candidates) {
+    const normTitle = normalizeMatchTitle(ch.chapterTitle);
+    if (!normTitle || normTitle.length < 2) continue;
+    if (normTitle.includes(normLabel) || normLabel.includes(normTitle)) {
+      const diff = Math.abs(normTitle.length - normLabel.length);
+      if (!best || diff < best.score) {
+        best = { chapter: ch, score: diff };
+      }
+    }
+  }
+  if (best && best.score <= Math.max(8, Math.floor(normLabel.length * 0.6))) {
+    return { chapterId: best.chapter.id };
+  }
+
+  // 3. Check opening heading paragraphs of each chapter (useful for EPUB omnibus chapters)
+  for (const ch of candidates) {
+    for (const para of ch.paragraphs.slice(0, 4)) {
+      const normPara = normalizeMatchTitle(para.originalText || '');
+      if (normPara && (normPara === normLabel || (normLabel.length >= 3 && normPara.startsWith(normLabel) && normPara.length - normLabel.length <= 6))) {
+        return { chapterId: ch.id, paragraphId: para.id };
+      }
+    }
+  }
+
+  return null;
+}
+
+function isChapterHeadingParagraph(
+  p: ParagraphData,
+  paraIdx: number,
+  chapter: ChapterData,
+  inContentsPage = false
+): boolean {
+  if (inContentsPage || p.linkTarget) return false;
+  if (p.isHeading) return true;
+  const t = (p.originalText || '').trim();
+  if (!t || t.length > 60 || /[。]/.test(t)) return false;
+  if (paraIdx <= 4 && chapter.chapterTitle && t === chapter.chapterTitle.trim()) {
+    return true;
+  }
+  if (paraIdx <= 4 && INBODY_CHAPTER_HEADING_RE.test(t)) {
+    return true;
+  }
+  if (t.length <= 45 && !/[，,；;]/.test(t) && INBODY_CHAPTER_HEADING_RE.test(t)) {
+    return true;
+  }
+  return false;
 }
 
 function renderHighlightedString(
@@ -480,6 +592,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   onExportChapterMarkdown,
   onOpenMindMap,
   onSelectChapter,
+  onJumpToParagraph,
   focusedParagraphId,
   focusedAnnotationId,
   focusedEntityTarget,
@@ -573,6 +686,40 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       : prefs.fontSize === 'lg'
         ? 'text-[19.5px] leading-[1.98]'
         : 'text-[17px] leading-[1.9]';
+
+  const headingFontSizeClass =
+    prefs.fontSize === 'sm'
+      ? 'text-[18.5px] leading-[1.55]'
+      : prefs.fontSize === 'lg'
+        ? 'text-[23px] leading-[1.55]'
+        : 'text-[20.5px] leading-[1.55]';
+
+  const isContentsView = useMemo(() => isContentsChapter(chapter), [chapter]);
+
+  const contentsHierarchyStats = useMemo(() => {
+    if (!isContentsView) {
+      return { hasExplicitLevels: false, hasMajorAndMinor: false };
+    }
+    const items = chapter.paragraphs.filter((p) => {
+      const t = (p.originalText || '').trim();
+      return t.length > 0 && !CONTENTS_PAGE_TITLE_RE.test(t);
+    });
+    const levels = new Set(items.map((p) => p.tocLevel).filter(Boolean));
+    const hasMajor = items.some((p) => CONTENTS_MAJOR_ENTRY_RE.test((p.originalText || '').trim()));
+    const hasMinor = items.some((p) => CONTENTS_MINOR_ENTRY_RE.test((p.originalText || '').trim()));
+    return {
+      hasExplicitLevels: levels.size > 1,
+      hasMajorAndMinor: hasMajor && hasMinor,
+    };
+  }, [chapter.paragraphs, isContentsView]);
+
+  const navigateToTarget = (target: { chapterId: string; paragraphId?: string }) => {
+    if (target.paragraphId && onJumpToParagraph) {
+      onJumpToParagraph(book.id, target.chapterId, target.paragraphId);
+    } else {
+      onSelectChapter(book.id, target.chapterId);
+    }
+  };
 
   const translationFontClass =
     prefs.fontSize === 'sm'
@@ -1261,12 +1408,161 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-400 dark:text-slate-500">
             <span>〔{chapter.eraLabel}〕</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono-num">共 {chapter.paragraphs.length} 段</span>
-            <span aria-hidden="true">·</span>
-            <span>划选词句即可批注，点击右侧批注卡片可显示定位引导线</span>
+            {isContentsView ? (
+              <span>目录页 · 点击蓝色条目可跳转至对应章节</span>
+            ) : (
+              <>
+                <span className="font-mono-num">共 {chapter.paragraphs.length} 段</span>
+                <span aria-hidden="true">·</span>
+                <span>划选词句即可批注，点击右侧批注卡片可显示定位引导线</span>
+              </>
+            )}
           </div>
         </div>
 
+        {/* Standard EPUB-style In-Book CONTENTS Page */}
+        {isContentsView ? (
+          <nav
+            aria-label="书内目录"
+            className="max-w-2xl py-2 space-y-1 font-classical"
+          >
+            {chapter.paragraphs.map((p, pIdx) => {
+              const rawText = (p.originalText || '').trim();
+              if (!rawText) {
+                if (p.images && p.images.length > 0) {
+                  return (
+                    <div key={p.id} className="my-3 space-y-2.5">
+                      {p.images.map((img, iIdx) => (
+                        <figure
+                          key={iIdx}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setZoomImage(img);
+                          }}
+                          className="cursor-zoom-in rounded-xl overflow-hidden bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-700/60"
+                        >
+                          <img
+                            src={img.src}
+                            alt={img.alt || '插图'}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-auto max-h-[520px] object-contain mx-auto"
+                          />
+                        </figure>
+                      ))}
+                    </div>
+                  );
+                }
+                return null;
+              }
+
+              // Skip duplicate top CONTENTS / 目录 heading already shown in page header
+              if (
+                pIdx <= 1 &&
+                CONTENTS_PAGE_TITLE_RE.test(rawText) &&
+                normalizeMatchTitle(rawText) === normalizeMatchTitle(chapter.chapterTitle)
+              ) {
+                return null;
+              }
+
+              // Heading title line inside the contents list (e.g. a secondary CONTENTS heading)
+              if (CONTENTS_PAGE_TITLE_RE.test(rawText)) {
+                return (
+                  <h2
+                    key={p.id}
+                    className="pt-4 pb-2 text-xl font-bold text-slate-900 dark:text-slate-100 tracking-wide"
+                  >
+                    {rawText}
+                  </h2>
+                );
+              }
+
+              // Handle legacy already-imported books where "序章" and "第一话 「…」" were merged into one line
+              const mergedLegacyMatch =
+                !p.linkTarget && rawText.match(MERGED_LEGACY_TOC_LINE_RE);
+              const displayItems = mergedLegacyMatch
+                ? [
+                    { text: mergedLegacyMatch[1], explicit: undefined },
+                    { text: mergedLegacyMatch[2], explicit: undefined },
+                  ]
+                : [{ text: rawText, explicit: p.linkTarget }];
+
+              return (
+                <React.Fragment key={p.id}>
+                  {displayItems.map((entry, eIdx) => {
+                    const target = resolveTocEntryTarget(
+                      entry.text,
+                      entry.explicit,
+                      book,
+                      chapter.id
+                    );
+
+                    let level: 1 | 2 | 3 = 2;
+                    if (contentsHierarchyStats.hasExplicitLevels && p.tocLevel) {
+                      level = p.tocLevel;
+                    } else if (contentsHierarchyStats.hasMajorAndMinor) {
+                      if (CONTENTS_MAJOR_ENTRY_RE.test(entry.text)) level = 1;
+                      else if (CONTENTS_MINOR_ENTRY_RE.test(entry.text)) level = 2;
+                    } else if (p.tocLevel) {
+                      level = p.tocLevel;
+                    }
+
+                    const sizeClass =
+                      level === 1
+                        ? prefs.fontSize === 'sm'
+                          ? 'text-[17px] leading-[1.6] font-semibold'
+                          : prefs.fontSize === 'lg'
+                            ? 'text-[22px] leading-[1.6] font-semibold'
+                            : 'text-[19px] leading-[1.6] font-semibold'
+                        : prefs.fontSize === 'sm'
+                          ? 'text-[15px] leading-[1.7]'
+                          : prefs.fontSize === 'lg'
+                            ? 'text-[19px] leading-[1.7]'
+                            : 'text-[16.5px] leading-[1.7]';
+
+                    const spacingClass =
+                      level === 1
+                        ? pIdx === 0 && eIdx === 0
+                          ? 'pt-1 pb-1.5'
+                          : 'pt-5 pb-1.5'
+                        : level === 3
+                          ? 'py-1 pl-6'
+                          : 'py-1 pl-0.5';
+
+                    return (
+                      <div key={`${p.id}-${eIdx}`} className={spacingClass}>
+                        {target ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigateToTarget(target);
+                            }}
+                            title={`跳转至：${entry.text}`}
+                            className={`text-left whitespace-pre-wrap transition-colors cursor-pointer hover:underline underline-offset-4 ${sizeClass} text-blue-700 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300`}
+                          >
+                            {entry.text}
+                          </button>
+                        ) : (
+                          <span
+                            className={`block whitespace-pre-wrap ${sizeClass} ${
+                              level === 1
+                                ? 'text-slate-900 dark:text-slate-100'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {entry.text}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </React.Fragment>
+              );
+            })}
+          </nav>
+        ) : (
+        <>
         {/* Editorial Column Guide when side marginalia/translation column is active */}
         {chapterHasSideColumn && (
           <div className="hidden lg:grid lg:grid-cols-12 items-center mb-3 pb-2 border-b border-slate-100/90 dark:border-slate-800/60 text-[11px]">
@@ -1286,7 +1582,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
         {/* Unified Paragraphs List — EVERY paragraph keeps identical left-column styling regardless of annotations */}
         <div className={chapterHasTranslations && prefs.showTranslation ? 'space-y-3' : 'space-y-2'}>
-          {chapter.paragraphs.map((p) => {
+          {chapter.paragraphs.map((p, pIdx) => {
+            const isHeadingPara = isChapterHeadingParagraph(p, pIdx, chapter, isContentsView);
             const paraAnnotations = annotationsByPara[p.id] || [];
             const paraEntityMarks = entityMarksByPara[p.id] || [];
             const bookmark = bookmarksByPara[p.id];
@@ -1321,7 +1618,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             const isTracedParagraph = Boolean(
               focusedEntityTarget && focusedParagraphId === p.id
             );
-            const isPlaceTrace = focusedEntityTarget?.category === 'place';
 
             return (
               <article
@@ -1470,21 +1766,23 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                     }`}
                   >
                     {p.originalText && (
-                      <p className="relative">
-                        <span
-                          className={`inline-flex items-center gap-1 mr-2 text-[11px] font-mono-num select-none ${
-                            isTracedParagraph
-                              ? isPlaceTrace
-                                ? 'text-orange-600 dark:text-orange-400 font-semibold'
-                                : 'text-indigo-600 dark:text-indigo-400 font-semibold'
-                              : 'text-slate-400 dark:text-slate-500'
-                          }`}
-                        >
-                          <span>{p.indexLabel}</span>
-                          {isStarred && (
-                            <Star className="w-2.5 h-2.5 text-amber-500 fill-current" />
-                          )}
-                        </span>
+                      <p
+                        className={`relative whitespace-pre-wrap ${
+                          isHeadingPara
+                            ? `${headingFontSizeClass} font-bold text-slate-950 dark:text-white tracking-wide mt-2 mb-1 pl-3 border-l-[3px] border-blue-600/85 dark:border-blue-400/85 py-0.5`
+                            : /^[　\u3000]{2}/.test(p.originalText)
+                              ? ''
+                              : 'indent-[2em]'
+                        }`}
+                      >
+                        {isStarred && (
+                          <span
+                            title="已星标收藏"
+                            className="inline-flex items-center mr-1.5 align-middle select-none indent-0"
+                          >
+                            <Star className="w-3 h-3 text-amber-500 fill-current" />
+                          </span>
+                        )}
                         {renderSegments(
                           p,
                           highlights,
@@ -1714,6 +2012,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             );
           })}
         </div>
+        </>
+        )}
 
         {/* Bottom Chapter Pagination */}
         <div className="mt-10 pt-6 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4">

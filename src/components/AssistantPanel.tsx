@@ -16,6 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { isTauriRuntime } from '../lib/apiClient';
 import { AiHistoryEntry, AiMode, BookData, ChapterData } from '../types/reader';
 
 interface AssistantPanelProps {
@@ -39,6 +40,7 @@ interface AssistantPanelProps {
   onGoToEntities: () => void;
   onGoToBookshelf: () => void;
   onExportChapterMarkdown: () => void;
+  onOpenAiConfig?: () => void;
 }
 
 export const AssistantPanel: React.FC<AssistantPanelProps> = ({
@@ -62,7 +64,9 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   onGoToEntities,
   onGoToBookshelf,
   onExportChapterMarkdown,
+  onOpenAiConfig,
 }) => {
+  const inDesktop = isTauriRuntime();
   const [showHistory, setShowHistory] = useState(false);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -315,8 +319,17 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
               )}
 
               {aiError && (
-                <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300">
-                  {aiError}
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300 space-y-2">
+                  <p>{aiError}</p>
+                  {inDesktop && onOpenAiConfig && (
+                    <button
+                      type="button"
+                      onClick={onOpenAiConfig}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-800 text-[#1D4ED8] dark:text-blue-400 text-[11px] font-medium hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors"
+                    >
+                      去配置 AI 接口
+                    </button>
+                  )}
                 </div>
               )}
 

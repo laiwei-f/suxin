@@ -82,6 +82,12 @@ export interface ParagraphData {
   editionLabel?: string;
   topicTags: string[];
   themeTitle?: string;
+  isHeading?: boolean;
+  tocLevel?: 1 | 2 | 3;
+  linkTarget?: {
+    chapterId: string;
+    paragraphId?: string;
+  };
   scholarNotes?: ScholarNote[];
   images?: ParagraphImage[];
 }
@@ -97,6 +103,7 @@ export interface ChapterData {
   paragraphs: ParagraphData[];
   suggestedQuestions: string[];
   isCustom?: boolean;
+  isContentsPage?: boolean;
 }
 
 export interface BookData {

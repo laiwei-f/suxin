@@ -1,0 +1,533 @@
+import { isTauriRuntime } from './apiClient';
+import { readDesktopJsonOptional, writeDesktopJson } from './tauriStorage';
+
+export type DesktopAiProvider = 'gemini' | 'openai' | 'proxy';
+
+export interface DesktopAiConfig {
+  enabled: boolean;
+  provider: DesktopAiProvider;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  proxyUrl: string;
+}
+
+export const AI_CONFIG_FILE = 'ai_config.json';
+
+export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
+export const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
+
+export const DEFAULT_DESKTOP_AI_CONFIG: DesktopAiConfig = {
+  enabled: true,
+  provider: 'gemini',
+  apiKey: '',
+  baseUrl: DEFAULT_GEMINI_BASE_URL,
+  model: DEFAULT_GEMINI_MODEL,
+  proxyUrl: '',
+};
+
+let cachedConfig: DesktopAiConfig | null = null;
+let loadedOnce = false;
+
+export function normalizeDesktopAiConfig(
+  raw?: Partial<DesktopAiConfig> | null
+): DesktopAiConfig {
+  const provider: DesktopAiProvider =
+    raw?.provider === 'openai' || raw?.provider === 'proxy' ? raw.provider : 'gemini';
+  const defaultBase =
+    provider === 'openai' ? DEFAULT_OPENAI_BASE_URL : DEFAULT_GEMINI_BASE_URL;
+  const defaultModel =
+    provider === 'openai' ? DEFAULT_OPENAI_MODEL : DEFAULT_GEMINI_MODEL;
+
+  return {
+    enabled: raw?.enabled !== false,
+    provider,
+    apiKey: typeof raw?.apiKey === 'string' ? raw.apiKey.trim() : '',
+    baseUrl:
+      typeof raw?.baseUrl === 'string' && raw.baseUrl.trim()
+        ? raw.baseUrl.trim().replace(/\/+$/, '')
+        : defaultBase,
+    model:
+      typeof raw?.model === 'string' && raw.model.trim()
+        ? raw.model.trim()
+        : defaultModel,
+    proxyUrl:
+      typeof raw?.proxyUrl === 'string'
+        ? raw.proxyUrl.trim().replace(/\/+$/, '')
+        : '',
+  };
+}
+
+export function isDesktopAiConfigured(config?: DesktopAiConfig | null): boolean {
+  if (!config || !config.enabled) return false;
+  if (config.provider === 'gemini') {
+    return Boolean(config.apiKey.trim() && config.model.trim());
+  }
+  if (config.provider === 'openai') {
+    return Boolean(config.baseUrl.trim() && config.model.trim());
+  }
+  if (config.provider === 'proxy') {
+    return Boolean(config.proxyUrl.trim());
+  }
+  return false;
+}
+
+export async function loadDesktopAiConfig(forceReload = false): Promise<DesktopAiConfig> {
+  if (!isTauriRuntime()) {
+    return { ...DEFAULT_DESKTOP_AI_CONFIG };
+  }
+  if (loadedOnce && cachedConfig && !forceReload) {
+    return cachedConfig;
+  }
+  const stored = await readDesktopJsonOptional<Partial<DesktopAiConfig>>(AI_CONFIG_FILE);
+  cachedConfig = normalizeDesktopAiConfig(stored);
+  loadedOnce = true;
+  return cachedConfig;
+}
+
+export async function saveDesktopAiConfig(
+  next: Partial<DesktopAiConfig>
+): Promise<DesktopAiConfig> {
+  const normalized = normalizeDesktopAiConfig(next);
+  cachedConfig = normalized;
+  loadedOnce = true;
+  if (isTauriRuntime()) {
+    await writeDesktopJson(AI_CONFIG_FILE, normalized);
+  }
+  return normalized;
+}
+
+export async function clearDesktopAiConfig(): Promise<DesktopAiConfig> {
+  const cleared: DesktopAiConfig = {
+    ...DEFAULT_DESKTOP_AI_CONFIG,
+    apiKey: '',
+    proxyUrl: '',
+  };
+  cachedConfig = cleared;
+  loadedOnce = true;
+  if (isTauriRuntime()) {
+    await writeDesktopJson(AI_CONFIG_FILE, cleared);
+  }
+  return cleared;
+}
+
+interface PromptSpec {
+  systemInstruction: string;
+  userPrompt: string;
+  jsonMode: boolean;
+  responseSchema?: Record<string, unknown>;
+}
+
+function buildPromptSpec(path: string, payload: unknown): PromptSpec {
+  const body = (payload || {}) as Record<string, unknown>;
+
+  if (path === '/api/ai/ask') {
+    const question = String(body.question || '').trim();
+    if (!question) {
+      throw new Error('请输入您想探讨的问题。');
+    }
+    const mode = body.mode === 'council' ? 'council' : 'assistant';
+    const bookTitle = String(body.bookTitle || '');
+    const chapterTitle = String(body.chapterTitle || '');
+    const contextText = String(body.contextText || '');
+
+    const systemInstruction =
+      mode === 'council'
+        ? `你主持一个跨时代的“智囊研读会”（由司马光【史家考据派】、王夫之【历史哲学派】、张居正【经世致用派】三位大家组成）。
+针对读者正在阅读的典籍《${bookTitle}》（当前篇目：${chapterTitle}），请以简洁、凝练、有洞察力的中文分别呈现三位名家的不同视角短评（每家 2–3 句），并在最后给出 1 条综合读法建议。`
+        : `你是一位博学精深的文史读书助手，正在陪伴读者精读《${bookTitle}》（当前篇目：${chapterTitle}）。
+请结合所给原文语境，用清晰、雅致、条理分明的中文回答读者的问题。适当引用原文词句并给出史实/义理依据，避免冗长空洞的套话。`;
+
+    const userPrompt = contextText
+      ? `【当前阅读章节上下文】\n${contextText.slice(0, 4000)}\n\n【读者提问】\n${question}`
+      : question;
+
+    return { systemInstruction, userPrompt, jsonMode: false };
+  }
+
+  if (path === '/api/ai/analyze') {
+    const passage = String(body.passage || '');
+    if (!passage) {
+      throw new Error('缺少需要解析的原文内容。');
+    }
+    const translation = String(body.translation || '');
+    const bookTitle = String(body.bookTitle || '');
+    const chapterTitle = String(body.chapterTitle || '');
+    const focus = String(body.focus || 'deep');
+
+    const focusPrompt =
+      focus === 'dilemma'
+        ? '请将这段文本的核心历史/人生抉择提炼为一个“思辨推演”问题，列出2-3种可能选择、各自的历史逻辑与深远影响。'
+        : focus === 'glossary'
+          ? '请解析这段文本中的核心名物典章、官职制度、重点实词与历史人物，给出简明精准的训诂释义。'
+          : '请对这段文本做“精读解析”：1）核心主旨提炼；2）关键词句训诂与白话疏通；3）历史背景或义理启发；4）推荐 2-3 个适合标注的批注标签。';
+
+    return {
+      systemInstruction: '你是专攻古籍文献与经典精读的学者，回答条理清晰、分点明快、语言典雅准确。',
+      userPrompt: `典籍：《${bookTitle}》· ${chapterTitle}\n原文：${passage.slice(0, 2500)}\n${translation ? `参考译文：${translation.slice(0, 2000)}\n` : ''}\n任务：${focusPrompt}`,
+      jsonMode: false,
+    };
+  }
+
+  if (path === '/api/ai/import-parse') {
+    const rawText = String(body.rawText || '');
+    const title = String(body.title || '');
+    if (rawText.trim().length < 5) {
+      throw new Error('请提供至少 5 个字的文本内容。');
+    }
+
+    return {
+      systemInstruction:
+        '将输入的文本智能切分为若干自然段落（最多12段）。如果是文言文或外文/艰深文本，为每段生成流畅准确的现代汉语白话译文/导读；如果已是现代白话文，则为每段提炼精炼的“段意导读与核心批注提示”。同时提取2个主题标签和1条简短名家式点评。请严格只返回合法的 JSON 对象，结构为 {"paragraphs":[{"original":"","translation":"","tags":[""],"scholarNote":""}]}。',
+      userPrompt: `书名/篇名：${title || '未命名篇章'}\n文本内容：\n${rawText.slice(0, 6000)}`,
+      jsonMode: true,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          paragraphs: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                original: { type: 'STRING' },
+                translation: { type: 'STRING' },
+                tags: { type: 'ARRAY', items: { type: 'STRING' } },
+                scholarNote: { type: 'STRING' },
+              },
+              required: ['original', 'translation', 'tags', 'scholarNote'],
+            },
+          },
+        },
+        required: ['paragraphs'],
+      },
+    };
+  }
+
+  if (path === '/api/ai/entity-fill') {
+    const name = String(body.name || '').trim();
+    if (!name) {
+      throw new Error('缺少词条名称。');
+    }
+    const category = body.category === 'place' ? 'place' : 'person';
+    const domainMode = body.domainMode === 'fiction' ? 'fiction' : 'classic';
+    const context = String(body.context || '');
+    const bookTitle = String(body.bookTitle || '');
+    const chapterTitle = String(body.chapterTitle || '');
+    const isPlace = category === 'place';
+    const isFiction = domainMode === 'fiction';
+
+    let taskPrompt = '';
+    if (isPlace && isFiction) {
+      taskPrompt = `请结合小说/文学作品《${bookTitle || '作品'}》（${chapterTitle || '当前章节'}）及上下文语境，简明整理地点/场景「${name}」：
+1. subLabel：4-14字以内的所属大区或世界界域（如“中央大陆·菲托亚领”“北境魔族领”）；
+2. role：15字以内的场景类型或势力归属（如“边境村落”“冒险者公会据点”）；
+3. bio：70-150字左右的地貌设定、重要剧情事件与背景说明；
+其余人物字段全部留空字符串 ""。`;
+    } else if (isPlace) {
+      taskPrompt = `请结合典籍《${bookTitle || '典籍'}》（${chapterTitle || '当前篇目'}）及上下文语境，简明考证地点「${name}」：
+1. subLabel：4-12字以内的古今地望或简称（如“今山西太原”“东周王都”）；
+2. role：15字以内的历史所属或地理方位定位（如“战国赵地重镇”“关中平原腹地”）；
+3. bio：70-150字左右的地理沿革、在该书/历史中的重要事件与背景说明；
+其余人物生卒字段全部留空字符串 ""。`;
+    } else if (isFiction) {
+      taskPrompt = `请结合小说/文学作品《${bookTitle || '作品'}》（${chapterTitle || '当前章节'}）及上下文语境，简明整理角色「${name}」：
+1. courtesyName：称号、外号或常用别名（没有则填 ""）；
+2. subLabel：简短状态、年龄阶段或核心标签（如“主角·少年期”“剑王”）；
+3. role：15字以内的阵营、势力或职业定位（如“阿斯拉王国·魔法师”“剑神流弟子”）；
+4. calendar：若作品有明确历法，可填 "其他"（并在 calendarDetail 填历法名如“甲龙历”）或 "公历"，没有则填 ""；
+5. calendarDetail / birthEra / birthYear / birthMonth / birthDay / deathEra / deathYear / deathMonth / deathDay：若原著明确提及作品内纪年则填写，否则全部留空 ""；
+6. bio：70-150字左右的性格特征、人物关系与在书中的关键剧情作用。`;
+    } else {
+      taskPrompt = `请结合书籍《${bookTitle || '典籍'}》（${chapterTitle || '当前篇目'}）及上下文语境，简明考证人物「${name}」：
+1. calendar：所用历法，严格从 ["", "公历", "农历", "年号纪年", "干支纪年", "其他"] 中选最匹配的一项，不明确则填 ""；
+2. calendarDetail：仅当 calendar 为 "其他" 时填历法名称，否则填 ""；
+3. birthEra / birthYear / birthMonth / birthDay：生时纪元/年号（如 "公元前"、"北宋·天禧"）及生年/生月/生日（不知道的项填 ""，切勿编造具体月日）；
+4. deathEra / deathYear / deathMonth / deathDay：逝时纪元/年号及卒年/卒月/卒日（不知道的项填 ""）；
+5. courtesyName：字号或别称（如 "字子长"，没有则填 ""）；
+6. subLabel：简短生卒或字号摘要（如 "前445-前396" 或 "?-前396"）；
+7. role：15字以内的身份、朝代或职官定位（如“战国魏国国君”“西汉史学家”）；
+8. bio：70-150字左右的生平要略与在书中的主要事迹。`;
+    }
+
+    return {
+      systemInstruction: isFiction
+        ? '你是文学作品与小说设定整理专家。请严格只返回合法的 JSON 对象，包含 subLabel, role, bio, calendar, calendarDetail, birthEra, birthYear, birthMonth, birthDay, deathEra, deathYear, deathMonth, deathDay, courtesyName 共14个字符串字段；未知项留空字符串 ""，绝不编造。'
+        : '你是专攻文史地理与典籍考据的学者。请严格只返回合法的 JSON 对象，包含 subLabel, role, bio, calendar, calendarDetail, birthEra, birthYear, birthMonth, birthDay, deathEra, deathYear, deathMonth, deathDay, courtesyName 共14个字符串字段；不确定的年月日留空字符串 ""，绝不编造。',
+      userPrompt: `${taskPrompt}\n\n【所在段落上下文】\n${context.slice(0, 1200)}`,
+      jsonMode: true,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          subLabel: { type: 'STRING' },
+          role: { type: 'STRING' },
+          bio: { type: 'STRING' },
+          calendar: { type: 'STRING' },
+          calendarDetail: { type: 'STRING' },
+          birthEra: { type: 'STRING' },
+          birthYear: { type: 'STRING' },
+          birthMonth: { type: 'STRING' },
+          birthDay: { type: 'STRING' },
+          deathEra: { type: 'STRING' },
+          deathYear: { type: 'STRING' },
+          deathMonth: { type: 'STRING' },
+          deathDay: { type: 'STRING' },
+          courtesyName: { type: 'STRING' },
+        },
+        required: [
+          'subLabel',
+          'role',
+          'bio',
+          'calendar',
+          'calendarDetail',
+          'birthEra',
+          'birthYear',
+          'birthMonth',
+          'birthDay',
+          'deathEra',
+          'deathYear',
+          'deathMonth',
+          'deathDay',
+          'courtesyName',
+        ],
+      },
+    };
+  }
+
+  throw new Error(`不支持的 AI 接口路径：${path}`);
+}
+
+function parseJsonFromModelText(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(unfenced) as Record<string, unknown>;
+  } catch {
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(unfenced.slice(start, end + 1)) as Record<string, unknown>;
+    }
+    throw new Error('模型返回的 JSON 格式无法解析，请重试或更换模型。');
+  }
+}
+
+async function callGeminiDirect(
+  config: DesktopAiConfig,
+  spec: PromptSpec
+): Promise<string> {
+  const apiKey = config.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('请先在「设置 → AI 接口配置」中填写 Google AI Studio API Key。');
+  }
+  const baseUrl = (config.baseUrl || DEFAULT_GEMINI_BASE_URL).replace(/\/+$/, '');
+  const model = (config.model || DEFAULT_GEMINI_MODEL).trim();
+  const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: spec.jsonMode ? 0.2 : 0.7,
+  };
+  if (spec.jsonMode) {
+    generationConfig.responseMimeType = 'application/json';
+    if (spec.responseSchema) {
+      generationConfig.responseSchema = spec.responseSchema;
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        system_instruction: {
+          parts: [{ text: spec.systemInstruction }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: spec.userPrompt }],
+          },
+        ],
+        generationConfig,
+      }),
+    });
+  } catch {
+    throw new Error('无法连接 Google AI Studio 接口，请检查网络、代理或自定义接口地址。');
+  }
+
+  const text = await res.text();
+  let data: {
+    error?: { message?: string };
+    candidates?: { content?: { parts?: { text?: string }[] } }[];
+  } = {};
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`Google AI Studio 响应异常（HTTP ${res.status}）`);
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      data.error?.message || `Google AI Studio 请求失败（HTTP ${res.status}）`
+    );
+  }
+
+  const parts = data.candidates?.[0]?.content?.parts || [];
+  const answer = parts.map((p) => p.text || '').join('').trim();
+  if (!answer) {
+    throw new Error('模型未返回有效文本，请稍后重试或切换其他模型。');
+  }
+  return answer;
+}
+
+async function callOpenAiCompatibleDirect(
+  config: DesktopAiConfig,
+  spec: PromptSpec
+): Promise<string> {
+  const baseUrl = (config.baseUrl || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
+  const model = (config.model || DEFAULT_OPENAI_MODEL).trim();
+  const endpoint = baseUrl.endsWith('/chat/completions')
+    ? baseUrl
+    : `${baseUrl}/chat/completions`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (config.apiKey.trim()) {
+    headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+  }
+
+  const reqBody: Record<string, unknown> = {
+    model,
+    messages: [
+      { role: 'system', content: spec.systemInstruction },
+      { role: 'user', content: spec.userPrompt },
+    ],
+    temperature: spec.jsonMode ? 0.2 : 0.7,
+  };
+  if (spec.jsonMode) {
+    reqBody.response_format = { type: 'json_object' };
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(reqBody),
+    });
+  } catch {
+    throw new Error('无法连接自定义 OpenAI 兼容接口，请检查接口地址和网络状态。');
+  }
+
+  const rawText = await res.text();
+  let data: {
+    error?: { message?: string } | string;
+    choices?: { message?: { content?: string } }[];
+  } = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(`接口响应异常（HTTP ${res.status}）`);
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof data.error === 'string'
+        ? data.error
+        : data.error?.message || `请求失败（HTTP ${res.status}）`;
+    throw new Error(errMsg);
+  }
+
+  const answer = data.choices?.[0]?.message?.content?.trim();
+  if (!answer) {
+    throw new Error('模型未返回有效文本，请稍后重试。');
+  }
+  return answer;
+}
+
+export async function callDesktopAi<T = Record<string, unknown>>(
+  config: DesktopAiConfig,
+  path: string,
+  payload: unknown
+): Promise<T> {
+  if (config.provider === 'proxy') {
+    const proxyUrl = config.proxyUrl.replace(/\/+$/, '');
+    if (!proxyUrl) {
+      throw new Error('请先在「设置 → AI 接口配置」中填写代理服务端地址。');
+    }
+    let res: Response;
+    try {
+      res = await fetch(`${proxyUrl}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new Error('无法连接自建 AI 代理服务，请检查地址和网络状态。');
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(`AI 服务响应异常（HTTP ${res.status}）`);
+    }
+    const data = (await res.json()) as T & { error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || `AI 请求失败（HTTP ${res.status}）`);
+    }
+    return data;
+  }
+
+  const spec = buildPromptSpec(path, payload);
+  const outputText =
+    config.provider === 'gemini'
+      ? await callGeminiDirect(config, spec)
+      : await callOpenAiCompatibleDirect(config, spec);
+
+  if (path === '/api/ai/ask') {
+    return { answer: outputText } as T;
+  }
+  if (path === '/api/ai/analyze') {
+    return { result: outputText } as T;
+  }
+  return parseJsonFromModelText(outputText) as T;
+}
+
+export async function testDesktopAiConnection(
+  draft: DesktopAiConfig
+): Promise<string> {
+  const normalized = normalizeDesktopAiConfig(draft);
+  if (normalized.provider === 'proxy') {
+    if (!normalized.proxyUrl) {
+      throw new Error('请先填写服务端地址。');
+    }
+    let res: Response;
+    try {
+      res = await fetch(`${normalized.proxyUrl}/api/health`, { method: 'GET' });
+    } catch {
+      throw new Error('无法连接该服务端地址，请确认服务已启动且支持跨域访问。');
+    }
+    if (!res.ok) {
+      throw new Error(`服务端健康检查失败（HTTP ${res.status}）`);
+    }
+    return '服务端连接成功';
+  }
+
+  const spec: PromptSpec = {
+    systemInstruction: '你是连接测试助手，只需简短回复。',
+    userPrompt: '请回复四个字：连接成功',
+    jsonMode: false,
+  };
+  const reply =
+    normalized.provider === 'gemini'
+      ? await callGeminiDirect(normalized, spec)
+      : await callOpenAiCompatibleDirect(normalized, spec);
+  return `连接成功：${reply.slice(0, 32)}`;
+}

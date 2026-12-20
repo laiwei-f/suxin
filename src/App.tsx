@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AiConfigModal } from './components/AiConfigModal';
 import { AssistantPanel } from './components/AssistantPanel';
 import { BookshelfView } from './components/BookshelfView';
 import { EntitiesHubView } from './components/EntitiesHubView';
@@ -14,7 +15,8 @@ import { ChronicleView } from './components/SecondaryViews';
 import { TocSidebar } from './components/TocSidebar';
 import { TopNav } from './components/TopNav';
 import { useReaderStore } from './hooks/useReaderStore';
-import { postAiJson } from './lib/apiClient';
+import { isDesktopAiConfigured, loadDesktopAiConfig } from './lib/aiConfig';
+import { isTauriRuntime, postAiJson } from './lib/apiClient';
 import { ActiveTab, AiMode, EntityCategory } from './types/reader';
 
 function ReaderWorkspace() {
@@ -38,6 +40,9 @@ function ReaderWorkspace() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [scholarsModalOpen, setScholarsModalOpen] = useState(false);
   const [entitiesModalOpen, setEntitiesModalOpen] = useState(false);
+  const [aiConfigOpen, setAiConfigOpen] = useState(false);
+  const [desktopAiConfigured, setDesktopAiConfigured] = useState(false);
+  const inDesktop = isTauriRuntime();
 
   // AI Assistant state
   const [aiMode, setAiMode] = useState<AiMode>('assistant');
@@ -45,6 +50,17 @@ function ReaderWorkspace() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!inDesktop) return;
+    let active = true;
+    loadDesktopAiConfig().then((cfg) => {
+      if (active) setDesktopAiConfigured(isDesktopAiConfigured(cfg));
+    });
+    return () => {
+      active = false;
+    };
+  }, [inDesktop]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -319,6 +335,8 @@ function ReaderWorkspace() {
         cacheSizeBytes={store.cacheSizeBytes}
         onRefreshCacheSize={store.refreshCacheSize}
         onClearCache={store.clearReaderCache}
+        onOpenAiConfig={inDesktop ? () => setAiConfigOpen(true) : undefined}
+        aiConfigured={desktopAiConfigured}
       />
 
       {store.syncNotice && (
@@ -368,6 +386,7 @@ function ReaderWorkspace() {
             onExportChapterMarkdown={handleExportChapterMarkdown}
             onOpenMindMap={() => handleOpenMindMapForBook(currentBook.id)}
             onSelectChapter={handleSelectChapter}
+            onJumpToParagraph={handleJumpToParagraph}
             focusedParagraphId={focusedParagraphId}
             focusedAnnotationId={focusedAnnotationId}
             focusedEntityTarget={focusedEntityTarget}
@@ -397,6 +416,7 @@ function ReaderWorkspace() {
                 onGoToEntities={() => setActiveTab('entities')}
                 onGoToBookshelf={() => setActiveTab('bookshelf')}
                 onExportChapterMarkdown={handleExportChapterMarkdown}
+                onOpenAiConfig={inDesktop ? () => setAiConfigOpen(true) : undefined}
               />
             </div>
           )}
@@ -484,6 +504,17 @@ function ReaderWorkspace() {
             }
           />
         </>
+      )}
+
+      {inDesktop && (
+        <AiConfigModal
+          open={aiConfigOpen}
+          onClose={() => setAiConfigOpen(false)}
+          onSaved={(configured) => {
+            setDesktopAiConfigured(configured);
+            if (configured) setAiError(null);
+          }}
+        />
       )}
     </div>
   );

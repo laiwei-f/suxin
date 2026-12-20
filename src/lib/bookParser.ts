@@ -5,6 +5,12 @@ export interface ParsedParagraphBlock {
   original: string;
   translation: string;
   tags: string[];
+  isHeading?: boolean;
+  tocLevel?: 1 | 2 | 3;
+  linkTargetIdx?: {
+    chapterIndex: number;
+    paragraphIndex?: number;
+  };
   scholarNote?: string;
   images?: ParagraphImage[];
 }
@@ -14,6 +20,7 @@ export interface ParsedChapter {
   chapterTitle: string;
   eraLabel: string;
   paragraphs: ParsedParagraphBlock[];
+  isContentsPage?: boolean;
 }
 
 export interface ParsedBookResult {
@@ -40,6 +47,55 @@ const MAX_PARAS_PER_CHAPTER = 500;
 
 const CHAPTER_HEADING_RE =
   /^(第[零一二三四五六七八九十百千万0-9]+[章回卷节篇幕集](?:[\s　:：—\-].*)?|Chapter\s+[0-9IVXLC]+.*|#{1,3}\s+.+|序章.*|尾声.*|番外.*)$/i;
+
+const STANDALONE_CHAPTER_MARKER_RE =
+  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回卷节篇幕集部](?:\s*[:：、.\-—])?|卷\s*[零一二三四五六七八九十百千万0-9]+(?:\s*[:：、.\-—])?|(?:序章|序言|引言|引子|楔子|终章|尾声|番外(?:\s*[一二三四五六七八九十0-9]+)?)(?:\s*[:：、.\-—])?|(?:Chapter|Part|Book|Section)\s+[0-9IVXLC]+(?:\s*[:：.\-—])?|(?:Prologue|Epilogue)(?:\s*[:：.\-—])?)$/i;
+
+const CONTENTS_TITLE_RE =
+  /^(?:contents|table\s+of\s+contents|目\s*录|总\s*目|篇\s*目)$/i;
+
+const MAJOR_TOC_ENTRY_RE =
+  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[部卷篇章]|卷\s*[零一二三四五六七八九十百千万0-9]+|外传|番外|后记|附录|尾声|终章|(?:Part|Book|Volume|Chapter|Appendix|Afterword)\b)/i;
+
+const MINOR_TOC_ENTRY_RE =
+  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[话节回幕]|序章|序言|引子|楔子|间章|幕间|Prologue\b|Interlude\b)/i;
+
+function cleanTextPreserveFormat(raw: string): string {
+  return raw
+    .replace(/[ \t\r\n]+/g, ' ')
+    .replace(/^[ \t\r\n\u3000\u00A0]+|[ \t\r\n\u3000\u00A0]+$/g, '');
+}
+
+function joinHeadingParts(parts: string[]): string {
+  const clean = parts.map((p) => cleanTextPreserveFormat(p)).filter(Boolean);
+  if (clean.length === 0) return '';
+  let out = clean[0];
+  for (let i = 1; i < clean.length; i++) {
+    const next = clean[i];
+    if (/[：:\u3000\s]$/.test(out)) {
+      out += next;
+    } else if (/^[:：]/.test(next)) {
+      out += next;
+    } else {
+      out += ` ${next}`;
+    }
+  }
+  return out;
+}
+
+function isLikelyChapterSubtitle(text: string, isHeading = false): boolean {
+  const t = cleanTextPreserveFormat(text);
+  if (!t) return false;
+  if (STANDALONE_CHAPTER_MARKER_RE.test(t) || CHAPTER_HEADING_RE.test(t)) return false;
+  if (/^(?:作者|译者|校对|整理|出品|排版)\s*[:：]/.test(t)) return false;
+  if (isHeading && t.length <= 60) return true;
+  if (t.length > 45) return false;
+  if (/[。]/.test(t)) return false;
+  if (/^[“"「『]/.test(t) && /[。！？…]$/.test(t)) return false;
+  const commaCount = (t.match(/[，,；;]/g) || []).length;
+  if (commaCount >= 2 && t.length > 22) return false;
+  return true;
+}
 
 function safeDecode(str: string): string {
   try {
@@ -213,6 +269,172 @@ interface RawExtractedBlock {
   text: string;
   imageRefs: RawImageRef[];
   isHeading?: boolean;
+  anchorIds?: string[];
+  linkHref?: string;
+  linkFragment?: string;
+  tocLevel?: 1 | 2 | 3;
+}
+
+interface RichExtractedLine {
+  text: string;
+  linkHref?: string;
+  linkFragment?: string;
+  anchorIds: string[];
+}
+
+function parseInternalHref(
+  rawHref: string | null | undefined,
+  chapterDir: string
+): { zipPath: string; fragment: string } | null {
+  if (!rawHref) return null;
+  const trimmed = rawHref.trim();
+  if (
+    !trimmed ||
+    /^(?:https?:|mailto:|tel:|javascript:|data:|file:)/i.test(trimmed)
+  ) {
+    return null;
+  }
+  const hashIdx = trimmed.indexOf('#');
+  const beforeHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+  const rawFragment = hashIdx === -1 ? '' : trimmed.slice(hashIdx + 1);
+  const fragment = safeDecode(rawFragment).trim();
+  const cleanFile = beforeHash.split('?')[0].trim();
+  const zipPath = cleanFile ? resolvePath(chapterDir, cleanFile) : '';
+  if (!zipPath && !fragment) return null;
+  return { zipPath, fragment };
+}
+
+function collectAnchorIds(el: Element, skipBlocks = true): string[] {
+  const ids = new Set<string>();
+  const addId = (node: Element) => {
+    const id = node.getAttribute('id')?.trim();
+    if (id) ids.add(id);
+    if (node.tagName.toUpperCase() === 'A') {
+      const name = node.getAttribute('name')?.trim();
+      if (name) ids.add(name);
+    }
+  };
+  addId(el);
+  const walk = (node: Element) => {
+    Array.from(node.children).forEach((child) => {
+      const t = child.tagName.toUpperCase();
+      if (
+        skipBlocks &&
+        ['P', 'DIV', 'SECTION', 'ARTICLE', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'].includes(t)
+      ) {
+        return;
+      }
+      addId(child);
+      walk(child);
+    });
+  };
+  walk(el);
+  return Array.from(ids);
+}
+
+function inferTocLevelFromElement(
+  el: Element,
+  listDepth: number,
+  isHeading: boolean
+): 1 | 2 | 3 {
+  if (listDepth > 0) {
+    return Math.min(3, listDepth + 1) as 1 | 2 | 3;
+  }
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'H1' || tag === 'H2' || isHeading) return 1;
+  const cls = `${el.getAttribute('class') || ''} ${el.parentElement?.getAttribute('class') || ''}`.toLowerCase();
+  const levelMatch = cls.match(/(?:toc[-_]?level[-_]?|sgc-toc-level-|level[-_]?|toc[-_]?)([1-4])/);
+  if (levelMatch) {
+    const n = Number(levelMatch[1]);
+    if (n <= 1) return 1;
+    if (n === 2) return 2;
+    return 3;
+  }
+  if (/(?:part|volume|book|chap|major)/.test(cls)) return 1;
+  if (/(?:sub|indent|minor|episode|sec)/.test(cls)) return 2;
+  const style = (el.getAttribute('style') || '').toLowerCase();
+  const marginMatch = style.match(/(?:margin-left|padding-left|text-indent)\s*:\s*([0-9.]+)\s*(em|rem|px)/);
+  if (marginMatch) {
+    const val = Number(marginMatch[1]);
+    const unit = marginMatch[2];
+    if ((unit === 'em' || unit === 'rem') && val >= 2.5) return 3;
+    if ((unit === 'em' || unit === 'rem') && val >= 0.8) return 2;
+    if (unit === 'px' && val >= 36) return 3;
+    if (unit === 'px' && val >= 12) return 2;
+  }
+  return 2;
+}
+
+function extractRichLinesWithBr(el: Element, chapterDir: string): RichExtractedLine[] {
+  const lines: RichExtractedLine[] = [];
+  let buf = '';
+  let currentLink: { zipPath: string; fragment: string } | null = null;
+  let currentAnchors = new Set<string>();
+  let lineHasLink = false;
+  let lineFirstLink: { zipPath: string; fragment: string } | null = null;
+  let lineLinkTextLen = 0;
+
+  const flush = () => {
+    const clean = cleanTextPreserveFormat(buf);
+    if (clean) {
+      const targetLink =
+        lineHasLink && lineFirstLink && lineLinkTextLen >= Math.max(1, Math.floor(clean.length * 0.5))
+          ? lineFirstLink
+          : null;
+      lines.push({
+        text: clean,
+        linkHref: targetLink ? targetLink.zipPath : undefined,
+        linkFragment: targetLink ? targetLink.fragment : undefined,
+        anchorIds: Array.from(currentAnchors),
+      });
+    }
+    buf = '';
+    currentAnchors = new Set<string>();
+    lineHasLink = false;
+    lineFirstLink = null;
+    lineLinkTextLen = 0;
+  };
+
+  const traverse = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const val = node.textContent || '';
+      buf += val;
+      if (currentLink) {
+        lineLinkTextLen += cleanTextPreserveFormat(val).length;
+      }
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const childEl = node as Element;
+    const id = childEl.getAttribute('id')?.trim();
+    if (id) currentAnchors.add(id);
+    const t = childEl.tagName.toUpperCase();
+    if (t === 'A') {
+      const name = childEl.getAttribute('name')?.trim();
+      if (name) currentAnchors.add(name);
+    }
+    if (t === 'BR') {
+      flush();
+      return;
+    }
+    if (t === 'A') {
+      const parsed = parseInternalHref(childEl.getAttribute('href'), chapterDir);
+      if (parsed) {
+        const prevLink = currentLink;
+        currentLink = parsed;
+        if (!lineFirstLink) lineFirstLink = parsed;
+        lineHasLink = true;
+        childEl.childNodes.forEach(traverse);
+        currentLink = prevLink;
+        return;
+      }
+    }
+    childEl.childNodes.forEach(traverse);
+  };
+
+  el.childNodes.forEach(traverse);
+  flush();
+  return lines;
 }
 
 function getImageSrcAttr(el: Element): string {
@@ -242,7 +464,7 @@ function parseHtmlOrXhtml(html: string): Document {
 
 function extractLinesWithBr(el: Element): string[] {
   if (!el.querySelector('br')) {
-    const single = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    const single = cleanTextPreserveFormat(el.textContent || '');
     return single ? [single] : [];
   }
 
@@ -250,7 +472,7 @@ function extractLinesWithBr(el: Element): string[] {
   let buf = '';
 
   const flush = () => {
-    const clean = buf.replace(/\s+/g, ' ').trim();
+    const clean = cleanTextPreserveFormat(buf);
     if (clean) lines.push(clean);
     buf = '';
   };
@@ -309,13 +531,27 @@ function extractBlocksFromHtml(
 ): {
   heading: string | null;
   blocks: RawExtractedBlock[];
+  isContentsPage: boolean;
 } {
   const doc = parseHtmlOrXhtml(html);
 
-  doc.querySelectorAll('script, style, nav').forEach((el) => el.remove());
+  doc.querySelectorAll('script, style').forEach((el) => el.remove());
+
+  // Remove <nav> boilerplate ONLY when the page has meaningful body content outside <nav>
+  const navEls = Array.from(doc.querySelectorAll('nav'));
+  if (navEls.length > 0 && doc.body) {
+    const clone = doc.body.cloneNode(true) as Element;
+    clone.querySelectorAll('nav').forEach((n) => n.remove());
+    const outsideTextLen = cleanTextPreserveFormat(clone.textContent || '').length;
+    if (outsideTextLen > 40) {
+      navEls.forEach((n) => n.remove());
+    }
+  }
 
   const hEl = doc.querySelector('h1, h2, h3, title');
-  const heading = hEl?.textContent?.trim().replace(/\s+/g, ' ') || null;
+  const fallbackDomHeading = hEl
+    ? joinHeadingParts(extractLinesWithBr(hEl)) || null
+    : null;
 
   const blocks: RawExtractedBlock[] = [];
   const seenImages = new Set<Element>();
@@ -356,25 +592,109 @@ function extractBlocksFromHtml(
     return refs;
   };
 
-  const pushLeafElement = (el: Element, isHeading = false) => {
+  const pushLeafElement = (el: Element, isHeading = false, listDepth = 0) => {
     const refs = collectImageRefs(el);
-    const lines = extractLinesWithBr(el);
-    if (lines.length === 0) {
+    const elAnchors = collectAnchorIds(el, true);
+    const richLines = extractRichLinesWithBr(el, chapterDir);
+    if (richLines.length === 0) {
       if (refs.length > 0) {
-        blocks.push({ text: '', imageRefs: refs, isHeading });
+        blocks.push({ text: '', imageRefs: refs, isHeading, anchorIds: elAnchors });
       }
       return;
     }
-    lines.forEach((line, idx) => {
+
+    const levelHint = inferTocLevelFromElement(el, listDepth, isHeading);
+    const anyLineHasLink = richLines.some((l) => l.linkHref !== undefined || l.linkFragment !== undefined);
+
+    // Keep heading elements with <br/> on one single line (unless it contains multiple links)
+    if (isHeading && !anyLineHasLink && richLines.length >= 2) {
+      const lineTexts = richLines.map((l) => l.text);
+      const combined = joinHeadingParts(lineTexts);
+      if (
+        combined.length <= 80 &&
+        lineTexts.length <= 3 &&
+        !lineTexts.slice(1).some((l) => CHAPTER_HEADING_RE.test(l))
+      ) {
+        const mergedAnchors = Array.from(
+          new Set([...elAnchors, ...richLines.flatMap((l) => l.anchorIds)])
+        );
+        blocks.push({
+          text: combined,
+          imageRefs: refs,
+          isHeading: true,
+          anchorIds: mergedAnchors.length > 0 ? mergedAnchors : undefined,
+        });
+        return;
+      }
+    }
+
+    // Even inside <p>/<div>, if <br/> splits a standalone chapter marker and its title (non-linked), keep them on one line
+    let i = 0;
+    while (i < richLines.length) {
+      const cur = richLines[i];
+      const next = i + 1 < richLines.length ? richLines[i + 1] : undefined;
+      const curHasLink = cur.linkHref !== undefined || cur.linkFragment !== undefined;
+      const nextHasLink = next ? next.linkHref !== undefined || next.linkFragment !== undefined : false;
+
+      if (
+        next &&
+        !curHasLink &&
+        !nextHasLink &&
+        STANDALONE_CHAPTER_MARKER_RE.test(cur.text) &&
+        isLikelyChapterSubtitle(next.text, isHeading)
+      ) {
+        const mergedAnchors = Array.from(
+          new Set([...(i === 0 ? elAnchors : []), ...cur.anchorIds, ...next.anchorIds])
+        );
+        blocks.push({
+          text: joinHeadingParts([cur.text, next.text]),
+          imageRefs: i === 0 ? refs : [],
+          isHeading: true,
+          anchorIds: mergedAnchors.length > 0 ? mergedAnchors : undefined,
+        });
+        i += 2;
+        continue;
+      }
+
+      const anchors = Array.from(
+        new Set([...(i === 0 ? elAnchors : []), ...cur.anchorIds])
+      );
       blocks.push({
-        text: line,
-        imageRefs: idx === 0 ? refs : [],
-        isHeading: isHeading && idx === 0,
+        text: cur.text,
+        imageRefs: i === 0 ? refs : [],
+        isHeading: isHeading && i === 0 && !curHasLink,
+        anchorIds: anchors.length > 0 ? anchors : undefined,
+        linkHref: curHasLink ? cur.linkHref : undefined,
+        linkFragment: curHasLink ? cur.linkFragment : undefined,
+        tocLevel: curHasLink ? levelHint : undefined,
       });
-    });
+      i++;
+    }
   };
 
-  const walk = (el: Element) => {
+  const BLOCK_CHILD_TAGS = [
+    'P',
+    'DIV',
+    'SECTION',
+    'ARTICLE',
+    'NAV',
+    'BLOCKQUOTE',
+    'UL',
+    'OL',
+    'LI',
+    'H1',
+    'H2',
+    'H3',
+    'H4',
+    'H5',
+    'H6',
+    'FIGURE',
+    'SVG',
+    'IMG',
+    'IMAGE',
+  ];
+
+  const walk = (el: Element, listDepth = 0) => {
     const tag = el.tagName.toUpperCase();
 
     if (tag === 'IMG' || tag === 'IMAGE') {
@@ -397,19 +717,42 @@ function extractBlocksFromHtml(
       return;
     }
 
-    if (['H1', 'H2', 'H3'].includes(tag)) {
-      pushLeafElement(el, true);
+    if (tag === 'UL' || tag === 'OL') {
+      Array.from(el.children).forEach((child) => walk(child, listDepth));
       return;
     }
 
-    if (['P', 'BLOCKQUOTE', 'LI', 'H4', 'H5', 'H6', 'FIGCAPTION'].includes(tag)) {
-      pushLeafElement(el, false);
+    if (tag === 'LI') {
+      const nestedListChildren = Array.from(el.children).filter((c) => {
+        const ct = c.tagName.toUpperCase();
+        return ct === 'UL' || ct === 'OL';
+      });
+      if (nestedListChildren.length > 0) {
+        const ownClone = el.cloneNode(true) as Element;
+        ownClone.querySelectorAll('ul, ol').forEach((n) => n.remove());
+        pushLeafElement(ownClone, false, listDepth);
+        nestedListChildren.forEach((nl) => walk(nl, listDepth + 1));
+      } else {
+        pushLeafElement(el, false, listDepth);
+      }
+      return;
+    }
+
+    if (['H1', 'H2', 'H3'].includes(tag)) {
+      pushLeafElement(el, true, listDepth);
+      return;
+    }
+
+    if (['P', 'BLOCKQUOTE', 'H4', 'H5', 'H6', 'FIGCAPTION'].includes(tag)) {
+      pushLeafElement(el, false, listDepth);
       return;
     }
 
     if (tag === 'FIGURE') {
       const refs = collectImageRefs(el);
-      const caption = el.querySelector('figcaption')?.textContent?.replace(/\s+/g, ' ').trim() || '';
+      const caption = cleanTextPreserveFormat(
+        el.querySelector('figcaption')?.textContent || ''
+      );
       if (refs.length > 0 || caption) {
         blocks.push({ text: caption, imageRefs: refs });
       }
@@ -417,39 +760,146 @@ function extractBlocksFromHtml(
     }
 
     const hasBlockChildren = Array.from(el.children).some((c) =>
-      [
-        'P',
-        'DIV',
-        'SECTION',
-        'ARTICLE',
-        'BLOCKQUOTE',
-        'UL',
-        'OL',
-        'H1',
-        'H2',
-        'H3',
-        'H4',
-        'H5',
-        'H6',
-        'FIGURE',
-        'SVG',
-        'IMG',
-        'IMAGE',
-      ].includes(c.tagName.toUpperCase())
+      BLOCK_CHILD_TAGS.includes(c.tagName.toUpperCase())
     );
     if (hasBlockChildren) {
-      Array.from(el.children).forEach(walk);
+      const containerId = el.getAttribute('id')?.trim();
+      const beforeIdx = blocks.length;
+      Array.from(el.children).forEach((child) => walk(child, listDepth));
+      if (containerId && blocks.length > beforeIdx) {
+        const firstBlock = blocks[beforeIdx];
+        const existing = firstBlock.anchorIds || [];
+        if (!existing.includes(containerId)) {
+          firstBlock.anchorIds = [containerId, ...existing];
+        }
+      }
     } else {
-      pushLeafElement(el, false);
+      pushLeafElement(el, false, listDepth);
     }
   };
 
   const bodyEl = doc.body || doc.querySelector('body');
   if (bodyEl) {
-    Array.from(bodyEl.children).forEach(walk);
+    Array.from(bodyEl.children).forEach((child) => walk(child, 0));
   }
 
-  return { heading, blocks };
+  // Detect whether this XHTML is an in-book CONTENTS / Table of Contents page
+  const textBlocks = blocks.filter((b) => b.text.length > 0);
+  const linkedBlocks = textBlocks.filter(
+    (b) => b.linkHref !== undefined || b.linkFragment !== undefined
+  );
+  const firstText = textBlocks[0]?.text || '';
+  const hasContentsTitle =
+    CONTENTS_TITLE_RE.test(fallbackDomHeading || '') ||
+    CONTENTS_TITLE_RE.test(firstText);
+  const shortNonSentenceCount = textBlocks.filter(
+    (b) => b.text.length <= 60 && !/[。]/.test(b.text)
+  ).length;
+  const isContentsPage =
+    (linkedBlocks.length >= 3 && linkedBlocks.length / Math.max(1, textBlocks.length) >= 0.5) ||
+    (hasContentsTitle && textBlocks.length >= 3 && shortNonSentenceCount / textBlocks.length >= 0.75);
+
+  if (isContentsPage) {
+    // Never merge linked TOC items together; refine hierarchy levels cleanly
+    const distinctLevels = new Set(linkedBlocks.map((b) => b.tocLevel || 2));
+    const hasMajorPattern = textBlocks.some((b) => MAJOR_TOC_ENTRY_RE.test(b.text));
+    const hasMinorPattern = textBlocks.some((b) => MINOR_TOC_ENTRY_RE.test(b.text));
+    const shouldInferLevels =
+      (distinctLevels.size <= 1 && hasMajorPattern && hasMinorPattern) ||
+      (linkedBlocks.length === 0 && hasMajorPattern && hasMinorPattern);
+
+    const normalizedBlocks: RawExtractedBlock[] = blocks.map((b) => {
+      const isTitleLine = CONTENTS_TITLE_RE.test(b.text);
+      if (isTitleLine) {
+        return { ...b, isHeading: true, tocLevel: undefined };
+      }
+      if (!b.text) return b;
+      let tocLevel: 1 | 2 | 3 = b.tocLevel || 2;
+      if (shouldInferLevels) {
+        if (MAJOR_TOC_ENTRY_RE.test(b.text)) {
+          tocLevel = 1;
+        } else if (MINOR_TOC_ENTRY_RE.test(b.text)) {
+          tocLevel = 2;
+        }
+      }
+      return {
+        ...b,
+        isHeading: false,
+        tocLevel,
+      };
+    });
+
+    const heading =
+      (hasContentsTitle ? (CONTENTS_TITLE_RE.test(firstText) ? firstText : fallbackDomHeading) : fallbackDomHeading) ||
+      '目录';
+    return { heading, blocks: normalizedBlocks, isContentsPage: true };
+  }
+
+  // Merge adjacent standalone chapter ordinal block + subtitle block into a single heading line
+  const mergedBlocks: RawExtractedBlock[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const cur = blocks[i];
+    const next = i + 1 < blocks.length ? blocks[i + 1] : undefined;
+    const curLinked = cur.linkHref !== undefined || cur.linkFragment !== undefined;
+    const nextLinked = next ? next.linkHref !== undefined || next.linkFragment !== undefined : false;
+
+    if (
+      cur.text &&
+      next &&
+      next.text &&
+      !curLinked &&
+      !nextLinked &&
+      STANDALONE_CHAPTER_MARKER_RE.test(cur.text) &&
+      isLikelyChapterSubtitle(next.text, next.isHeading)
+    ) {
+      mergedBlocks.push({
+        text: joinHeadingParts([cur.text, next.text]),
+        imageRefs: [...cur.imageRefs, ...next.imageRefs],
+        isHeading: true,
+        anchorIds: Array.from(new Set([...(cur.anchorIds || []), ...(next.anchorIds || [])])),
+      });
+      i++;
+      continue;
+    }
+
+    // Handle case where a divider image sits between standalone chapter marker and its title
+    const afterNext = i + 2 < blocks.length ? blocks[i + 2] : undefined;
+    const afterLinked = afterNext
+      ? afterNext.linkHref !== undefined || afterNext.linkFragment !== undefined
+      : false;
+    if (
+      cur.text &&
+      next &&
+      !next.text &&
+      next.imageRefs.length > 0 &&
+      afterNext &&
+      afterNext.text &&
+      !curLinked &&
+      !afterLinked &&
+      STANDALONE_CHAPTER_MARKER_RE.test(cur.text) &&
+      isLikelyChapterSubtitle(afterNext.text, afterNext.isHeading)
+    ) {
+      mergedBlocks.push({
+        text: joinHeadingParts([cur.text, afterNext.text]),
+        imageRefs: [...cur.imageRefs, ...next.imageRefs, ...afterNext.imageRefs],
+        isHeading: true,
+        anchorIds: Array.from(
+          new Set([...(cur.anchorIds || []), ...(afterNext.anchorIds || [])])
+        ),
+      });
+      i += 2;
+      continue;
+    }
+
+    mergedBlocks.push(cur);
+  }
+
+  const firstHeadingBlock = mergedBlocks.find(
+    (b) => b.isHeading && b.text && b.text.length <= 60
+  );
+  const heading = firstHeadingBlock?.text || fallbackDomHeading;
+
+  return { heading, blocks: mergedBlocks, isContentsPage: false };
 }
 
 function chunkParagraphBlocks(
@@ -457,7 +907,8 @@ function chunkParagraphBlocks(
   chapterTitle: string,
   eraLabel: string,
   rawBlocks: ParsedParagraphBlock[],
-  maxPerChapter = MAX_PARAS_PER_CHAPTER
+  maxPerChapter = MAX_PARAS_PER_CHAPTER,
+  isContentsPage = false
 ): ParsedChapter[] {
   const clean = rawBlocks.filter(
     (b) => b.original.trim().length > 0 || (b.images && b.images.length > 0)
@@ -471,6 +922,7 @@ function chunkParagraphBlocks(
         chapterTitle,
         eraLabel,
         paragraphs: clean,
+        isContentsPage: isContentsPage || undefined,
       },
     ];
   }
@@ -484,6 +936,7 @@ function chunkParagraphBlocks(
       chapterTitle: `${chapterTitle}（${partIdx}/${totalParts}）`,
       eraLabel,
       paragraphs: clean.slice(i, i + maxPerChapter),
+      isContentsPage: isContentsPage || undefined,
     });
   }
   return parts;
@@ -694,7 +1147,9 @@ export async function parseEpubFile(
           ? ncxFile.name.slice(0, ncxFile.name.lastIndexOf('/'))
           : '';
         queryAllNs(ncxDoc, 'navPoint').forEach((np) => {
-          const label = np.querySelector('navLabel > text, text')?.textContent?.trim();
+          const label = cleanTextPreserveFormat(
+            np.querySelector('navLabel > text, text')?.textContent || ''
+          );
           const src = np.querySelector('content')?.getAttribute('src');
           if (label && src) {
             recordTocLabel(resolvePath(ncxDir, src), label);
@@ -715,7 +1170,7 @@ export async function parseEpubFile(
         const tocNav =
           navDoc.querySelector('nav[epub\\:type="toc"], nav[role="doc-toc"], nav') || navDoc;
         tocNav.querySelectorAll('a[href]').forEach((a) => {
-          const label = a.textContent?.replace(/\s+/g, ' ').trim();
+          const label = joinHeadingParts(extractLinesWithBr(a));
           const href = a.getAttribute('href');
           if (label && href) {
             recordTocLabel(resolvePath(navDir, href), label);
@@ -730,6 +1185,12 @@ export async function parseEpubFile(
     .filter((id): id is string => Boolean(id));
 
   const chapters: ParsedChapter[] = [];
+  const chapterSourceHref: string[] = [];
+  const blockAnchorsMap = new Map<ParsedParagraphBlock, { sourceHref: string; anchorIds: string[] }>();
+  const pendingLinksMap = new Map<
+    ParsedParagraphBlock,
+    { zipPath: string; fragment: string; currentFileHref: string }
+  >();
   let seq = 1;
   let totalImageRefs = 0;
   let lastYieldAt = performance.now();
@@ -759,7 +1220,9 @@ export async function parseEpubFile(
     const chapterDir = entry.name.includes('/')
       ? entry.name.slice(0, entry.name.lastIndexOf('/'))
       : '';
-    const { heading, blocks } = extractBlocksFromHtml(html, chapterDir);
+    const entryHrefLower = resolvePath('', entry.name).toLowerCase();
+    const manifestHrefLower = resolvePath('', item.href).toLowerCase();
+    const { heading, blocks, isContentsPage } = extractBlocksFromHtml(html, chapterDir);
     if (blocks.length === 0) continue;
 
     const expandedBlocks: { block: ParsedParagraphBlock; isChapterSplit: boolean }[] = [];
@@ -779,38 +1242,71 @@ export async function parseEpubFile(
       const txt = b.text.trim();
       if (!txt && resolvedImages.length === 0) continue;
 
+      const hasLink = b.linkHref !== undefined || b.linkFragment !== undefined;
+      const isHeadingBlock =
+        !isContentsPage &&
+        !hasLink &&
+        (Boolean(b.isHeading) ||
+          (txt.length > 0 && txt.length <= 60 && !/[。]/.test(txt) && CHAPTER_HEADING_RE.test(txt)));
+
       const isSplitMarker =
+        !isContentsPage &&
         txt.length > 0 &&
         txt.length <= 60 &&
-        (Boolean(b.isHeading) || CHAPTER_HEADING_RE.test(txt));
+        isHeadingBlock;
 
       const textParts = txt ? splitLongParagraph(txt, 2200) : [''];
       textParts.forEach((partText, pIdx) => {
+        const blockObj: ParsedParagraphBlock = {
+          original: partText,
+          translation: '',
+          tags: ['EPUB'],
+          isHeading: pIdx === 0 ? (isHeadingBlock || (isContentsPage && b.isHeading)) : undefined,
+          tocLevel: pIdx === 0 ? b.tocLevel : undefined,
+          images: pIdx === 0 && resolvedImages.length > 0 ? resolvedImages : undefined,
+        };
+        if (pIdx === 0 && b.anchorIds && b.anchorIds.length > 0) {
+          blockAnchorsMap.set(blockObj, {
+            sourceHref: entryHrefLower,
+            anchorIds: b.anchorIds,
+          });
+        }
+        if (pIdx === 0 && hasLink) {
+          pendingLinksMap.set(blockObj, {
+            zipPath: (b.linkHref || '').toLowerCase(),
+            fragment: (b.linkFragment || '').toLowerCase(),
+            currentFileHref: entryHrefLower,
+          });
+        }
         expandedBlocks.push({
           isChapterSplit: pIdx === 0 && isSplitMarker,
-          block: {
-            original: partText,
-            translation: '',
-            tags: ['EPUB'],
-            images: pIdx === 0 && resolvedImages.length > 0 ? resolvedImages : undefined,
-          },
+          block: blockObj,
         });
       });
     }
 
     if (expandedBlocks.length === 0) continue;
 
+    const rawTocTitle =
+      tocTitleByHref.get(item.href) || tocTitleByHrefLower.get(item.href.toLowerCase());
     const baseTitle =
-      tocTitleByHref.get(item.href) ||
-      tocTitleByHrefLower.get(item.href.toLowerCase()) ||
-      (heading && heading.length <= 60 ? heading : `第 ${seq} 节`);
+      rawTocTitle &&
+      heading &&
+      heading.length <= 60 &&
+      STANDALONE_CHAPTER_MARKER_RE.test(rawTocTitle) &&
+      heading.startsWith(rawTocTitle.replace(/[:：\s]+$/, ''))
+        ? heading
+        : rawTocTitle || (heading && heading.length <= 60 ? heading : `第 ${seq} 节`);
 
     // If a single spine XHTML is an omnibus containing multiple chapters (>= 2 headings & > 40 blocks), split cleanly at headings
-    const splitIndices = expandedBlocks
-      .map((item, idx) => (item.isChapterSplit ? idx : -1))
-      .filter((idx) => idx !== -1);
+    // Never split CONTENTS / Table of Contents pages
+    const splitIndices = isContentsPage
+      ? []
+      : expandedBlocks
+          .map((item, idx) => (item.isChapterSplit ? idx : -1))
+          .filter((idx) => idx !== -1);
 
-    if (expandedBlocks.length > 40 && splitIndices.length >= 2) {
+    if (!isContentsPage && expandedBlocks.length > 40 && splitIndices.length >= 2) {
       const sections: { title: string; blocks: ParsedParagraphBlock[] }[] = [];
       if (splitIndices[0] > 0) {
         sections.push({
@@ -843,9 +1339,13 @@ export async function parseEpubFile(
           sec.title,
           'EPUB 电子书',
           sec.blocks,
-          MAX_PARAS_PER_CHAPTER
+          MAX_PARAS_PER_CHAPTER,
+          false
         );
-        chapters.push(...chunked);
+        for (const c of chunked) {
+          chapters.push(c);
+          chapterSourceHref.push(entryHrefLower || manifestHrefLower);
+        }
       }
     } else {
       const chunked = chunkParagraphBlocks(
@@ -853,11 +1353,70 @@ export async function parseEpubFile(
         baseTitle,
         'EPUB 电子书',
         expandedBlocks.map((x) => x.block),
-        MAX_PARAS_PER_CHAPTER
+        MAX_PARAS_PER_CHAPTER,
+        isContentsPage
       );
-      chapters.push(...chunked);
+      for (const c of chunked) {
+        chapters.push(c);
+        chapterSourceHref.push(entryHrefLower || manifestHrefLower);
+      }
     }
     seq++;
+  }
+
+  // Resolve internal EPUB hyperlinks (CONTENTS links, anchor jumps) to exact chapter/paragraph indices
+  if (pendingLinksMap.size > 0 && chapters.length > 0) {
+    const fileToChapterIdx = new Map<string, number>();
+    const fileBaseToChapterIdx = new Map<string, number>();
+    const anchorToTarget = new Map<string, { chapterIndex: number; paragraphIndex: number }>();
+
+    for (let cIdx = 0; cIdx < chapters.length; cIdx++) {
+      const src = chapterSourceHref[cIdx];
+      if (src) {
+        if (!fileToChapterIdx.has(src)) fileToChapterIdx.set(src, cIdx);
+        const base = src.split('/').pop();
+        if (base && !fileBaseToChapterIdx.has(base)) fileBaseToChapterIdx.set(base, cIdx);
+      }
+      const paras = chapters[cIdx].paragraphs;
+      for (let pIdx = 0; pIdx < paras.length; pIdx++) {
+        const meta = blockAnchorsMap.get(paras[pIdx]);
+        if (!meta) continue;
+        for (const aid of meta.anchorIds) {
+          const aidLower = aid.toLowerCase();
+          const key = `${meta.sourceHref}#${aidLower}`;
+          if (!anchorToTarget.has(key)) {
+            anchorToTarget.set(key, { chapterIndex: cIdx, paragraphIndex: pIdx });
+          }
+          const base = meta.sourceHref.split('/').pop();
+          if (base) {
+            const bKey = `${base}#${aidLower}`;
+            if (!anchorToTarget.has(bKey)) {
+              anchorToTarget.set(bKey, { chapterIndex: cIdx, paragraphIndex: pIdx });
+            }
+          }
+        }
+      }
+    }
+
+    for (const [blockObj, link] of pendingLinksMap.entries()) {
+      const targetFile = link.zipPath || link.currentFileHref;
+      const targetBase = targetFile.split('/').pop() || '';
+      if (link.fragment) {
+        const exact =
+          anchorToTarget.get(`${targetFile}#${link.fragment}`) ||
+          (targetBase ? anchorToTarget.get(`${targetBase}#${link.fragment}`) : undefined);
+        if (exact) {
+          blockObj.linkTargetIdx = exact;
+          continue;
+        }
+      }
+      const chIdx =
+        fileToChapterIdx.get(targetFile) ??
+        (targetBase ? fileBaseToChapterIdx.get(targetBase) : undefined);
+      if (chIdx !== undefined) {
+        blockObj.linkTargetIdx = { chapterIndex: chIdx, paragraphIndex: 0 };
+      }
+    }
   }
 
   onProgress?.({
@@ -901,13 +1460,18 @@ export async function parseTextOrMarkdownFile(file: File): Promise<ParsedBookRes
     const { heading, blocks } = extractBlocksFromHtml(text, '');
     const parsedBlocks: ParsedParagraphBlock[] = blocks
       .filter((b) => b.text.trim().length > 0)
-      .flatMap((b) =>
-        splitLongParagraph(b.text, 2200).map((part) => ({
+      .flatMap((b) => {
+        const cleanTxt = b.text.trim();
+        const isHeadingBlock =
+          Boolean(b.isHeading) ||
+          (cleanTxt.length <= 60 && !/[。]/.test(cleanTxt) && CHAPTER_HEADING_RE.test(cleanTxt));
+        return splitLongParagraph(b.text, 2200).map((part, pIdx) => ({
           original: part,
           translation: '',
           tags: ['HTML'],
-        }))
-      );
+          isHeading: pIdx === 0 ? isHeadingBlock : undefined,
+        }));
+      });
     const chapters = chunkParagraphBlocks(
       '正文卷',
       heading || title,
@@ -937,6 +1501,12 @@ export async function parseTextOrMarkdownFile(file: File): Promise<ParsedBookRes
         rawChapters.push(current);
       }
       current = { title: line.replace(/^#+\s*/, ''), lines: [] };
+    } else if (
+      current.lines.length === 0 &&
+      STANDALONE_CHAPTER_MARKER_RE.test(current.title) &&
+      isLikelyChapterSubtitle(line)
+    ) {
+      current.title = joinHeadingParts([current.title, line]);
     } else {
       current.lines.push(line);
     }

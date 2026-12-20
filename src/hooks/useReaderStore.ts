@@ -1020,10 +1020,17 @@ export function useReaderStore() {
         volumeTitle?: string;
         chapterTitle: string;
         eraLabel?: string;
+        isContentsPage?: boolean;
         paragraphs: {
           original: string;
           translation: string;
           tags: string[];
+          isHeading?: boolean;
+          tocLevel?: 1 | 2 | 3;
+          linkTargetIdx?: {
+            chapterIndex: number;
+            paragraphIndex?: number;
+          };
           scholarNote?: string;
           images?: { src: string; alt?: string; assetId?: string }[];
         }[];
@@ -1033,28 +1040,53 @@ export function useReaderStore() {
       const tones: BookData['coverTone'][] = ['teal', 'plum', 'cobalt', 'sage', 'amber'];
       const coverTone = tones[customBooks.length % tones.length];
 
-      const formattedChapters: ChapterData[] = input.chapters.slice(0, 3000).map((ch, cIdx) => {
-        const chId = `ch_${String(cIdx + 1).padStart(5, '0')}`;
-        const formattedParagraphs = ch.paragraphs.slice(0, 1000).map((p, pIdx) => ({
-          id: `cp_${cIdx + 1}_${pIdx + 1}`,
-          indexLabel: `${cIdx + 1}.${pIdx + 1}`,
-          originalText: p.original.slice(0, 3000),
-          translation: p.translation.slice(0, 3000),
-          editionLabel: input.format === 'epub' ? 'EPUB' : input.format === 'txt' ? 'TXT' : '自导本',
-          topicTags: p.tags.map((t) => t.slice(0, 24)).slice(0, 4),
-          images: p.images,
-          scholarNotes: p.scholarNote
-            ? [
-                {
-                  id: `csn_${cIdx + 1}_${pIdx + 1}`,
-                  source: '导读提示',
-                  author: '精读助手',
-                  title: 'AI 伴读提要',
-                  content: p.scholarNote.slice(0, 1200),
-                },
-              ]
-            : undefined,
-        }));
+      const slicedChapters = input.chapters.slice(0, 3000);
+      const chapterIds = slicedChapters.map(
+        (_, cIdx) => `ch_${String(cIdx + 1).padStart(5, '0')}`
+      );
+
+      const formattedChapters: ChapterData[] = slicedChapters.map((ch, cIdx) => {
+        const chId = chapterIds[cIdx];
+        const formattedParagraphs = ch.paragraphs.slice(0, 1000).map((p, pIdx) => {
+          let linkTarget: { chapterId: string; paragraphId?: string } | undefined;
+          if (p.linkTargetIdx) {
+            const targetChId = chapterIds[p.linkTargetIdx.chapterIndex];
+            if (targetChId) {
+              const targetParaIdx = p.linkTargetIdx.paragraphIndex;
+              linkTarget = {
+                chapterId: targetChId,
+                paragraphId:
+                  targetParaIdx !== undefined && targetParaIdx > 0
+                    ? `cp_${p.linkTargetIdx.chapterIndex + 1}_${targetParaIdx + 1}`
+                    : undefined,
+              };
+            }
+          }
+
+          return {
+            id: `cp_${cIdx + 1}_${pIdx + 1}`,
+            indexLabel: `${cIdx + 1}.${pIdx + 1}`,
+            originalText: p.original.slice(0, 3000),
+            translation: p.translation.slice(0, 3000),
+            editionLabel: input.format === 'epub' ? 'EPUB' : input.format === 'txt' ? 'TXT' : '自导本',
+            topicTags: p.tags.map((t) => t.slice(0, 24)).slice(0, 4),
+            isHeading: p.isHeading || undefined,
+            tocLevel: p.tocLevel || undefined,
+            linkTarget,
+            images: p.images,
+            scholarNotes: p.scholarNote
+              ? [
+                  {
+                    id: `csn_${cIdx + 1}_${pIdx + 1}`,
+                    source: '导读提示',
+                    author: '精读助手',
+                    title: 'AI 伴读提要',
+                    content: p.scholarNote.slice(0, 1200),
+                  },
+                ]
+              : undefined,
+          };
+        });
 
         return {
           id: chId,
@@ -1070,6 +1102,7 @@ export function useReaderStore() {
             '请结合上下文梳理本节的重点脉络与金句。',
           ],
           isCustom: true,
+          isContentsPage: ch.isContentsPage || undefined,
         };
       });
 

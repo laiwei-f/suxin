@@ -1,3 +1,9 @@
+import {
+  callDesktopAi,
+  isDesktopAiConfigured,
+  loadDesktopAiConfig,
+} from './aiConfig';
+
 export function isTauriRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -15,10 +21,16 @@ export async function postAiJson<T = Record<string, unknown>>(
   const configuredBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
   const runningInTauri = isTauriRuntime();
 
-  if (runningInTauri && !configuredBase) {
-    throw new Error(
-      '当前桌面版为纯离线模式，未连接云端 AI 服务（阅读、导入书目、批注与人物地点卡片均已支持离线使用）。'
-    );
+  if (runningInTauri) {
+    const desktopConfig = await loadDesktopAiConfig();
+    if (isDesktopAiConfigured(desktopConfig)) {
+      return callDesktopAi<T>(desktopConfig, path, payload);
+    }
+    if (!configuredBase) {
+      throw new Error(
+        '尚未配置桌面端 AI 接口：请在右上角「设置 → AI 接口配置」中添加 Google AI Studio 或其他兼容 API。'
+      );
+    }
   }
 
   const url = configuredBase ? `${configuredBase}${path}` : path;
