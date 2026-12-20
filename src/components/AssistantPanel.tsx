@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { isTauriRuntime } from '../lib/apiClient';
 import { AiHistoryEntry, AiMode, BookData, ChapterData } from '../types/reader';
+import { MarkdownContent } from './MarkdownContent';
 
 interface AssistantPanelProps {
   book: BookData;
@@ -248,9 +249,12 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                       {item.question}
                     </p>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed whitespace-pre-wrap line-clamp-5">
-                      {item.answer}
-                    </p>
+                    <div className="max-h-28 overflow-hidden relative">
+                      <MarkdownContent
+                        content={item.answer}
+                        className="text-slate-600 dark:text-slate-400"
+                      />
+                    </div>
                   </div>
                 ))
               )}
@@ -379,8 +383,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap max-h-64 overflow-y-auto pr-1">
-                    {aiAnswer}
+                  <div className="max-h-96 overflow-y-auto pr-1">
+                    <MarkdownContent content={aiAnswer} />
                   </div>
                 </div>
               )}
