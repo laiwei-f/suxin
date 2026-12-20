@@ -15,9 +15,14 @@ export interface DesktopAiConfig {
 export const AI_CONFIG_FILE = 'ai_config.json';
 
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 export const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
+
+export interface AvailableModelOption {
+  id: string;
+  label: string;
+}
 
 export const DEFAULT_DESKTOP_AI_CONFIG: DesktopAiConfig = {
   enabled: true,
@@ -316,6 +321,163 @@ function parseJsonFromModelText(raw: string): Record<string, unknown> {
   }
 }
 
+function normalizeGeminiModelId(rawModel: string): string {
+  return rawModel.trim().replace(/^models\//i, '');
+}
+
+const EXCLUDED_GEMINI_MODEL_RE =
+  /(?:embedding|imagen|veo|lyria|tts|transcribe|audio|live|aqa|robotics|computer-use|omni|genie|image|banana)/i;
+
+function scoreGeminiModelPriority(id: string): number {
+  const lower = id.toLowerCase();
+  if (lower === 'gemini-3.5-flash-lite') return 0;
+  if (lower === 'gemini-helium') return 1;
+  if (lower === 'gemini-4-hydrogen') return 2;
+  if (lower === 'gemini-4-neon') return 3;
+  if (lower === 'gemini-4-carbon') return 4;
+  if (lower.includes('flash-lite')) return 10;
+  if (lower.includes('helium')) return 11;
+  if (lower.includes('hydrogen')) return 12;
+  if (lower.includes('flash') && !lower.includes('2.0') && !lower.includes('1.5')) return 15;
+  if (lower.includes('pro') && !lower.includes('1.5')) return 20;
+  return 50;
+}
+
+export async function fetchAvailableDesktopModels(
+  draft: DesktopAiConfig
+): Promise<AvailableModelOption[]> {
+  const config = normalizeDesktopAiConfig(draft);
+
+  if (config.provider === 'proxy') {
+    return [];
+  }
+
+  if (config.provider === 'gemini') {
+    const apiKey = config.apiKey.trim();
+    if (!apiKey) {
+      throw new Error('请先填写 Google AI Studio API Key。');
+    }
+    const baseUrl = (config.baseUrl || DEFAULT_GEMINI_BASE_URL).replace(/\/+$/, '');
+    const collected = new Map<string, AvailableModelOption>();
+    let pageToken = '';
+
+    for (let page = 0; page < 3; page++) {
+      const url = pageToken
+        ? `${baseUrl}/models?pageSize=100&pageToken=${encodeURIComponent(pageToken)}`
+        : `${baseUrl}/models?pageSize=100`;
+
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'GET',
+          headers: { 'x-goog-api-key': apiKey },
+        });
+      } catch {
+        throw new Error('无法连接 Google AI Studio 获取模型列表，请检查网络或自定义代理地址。');
+      }
+
+      const rawText = await res.text();
+      let data: {
+        error?: { message?: string };
+        nextPageToken?: string;
+        models?: {
+          name?: string;
+          displayName?: string;
+          supportedGenerationMethods?: string[];
+        }[];
+      } = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(`获取模型列表响应异常（HTTP ${res.status}）`);
+      }
+
+      if (!res.ok) {
+        throw new Error(
+          data.error?.message || `获取可用模型失败（HTTP ${res.status}）`
+        );
+      }
+
+      for (const m of data.models || []) {
+        const rawName = (m.name || '').trim();
+        if (!rawName) continue;
+        const id = normalizeGeminiModelId(rawName);
+        if (!id || EXCLUDED_GEMINI_MODEL_RE.test(id)) continue;
+        const methods = m.supportedGenerationMethods || [];
+        if (methods.length > 0 && !methods.includes('generateContent')) continue;
+        // Skip clearly deprecated 1.0/1.5/2.0 models when listing
+        if (/^gemini-(?:1\.0|1\.5|pro$)/i.test(id)) continue;
+        const displayName = (m.displayName || '').trim();
+        collected.set(id, {
+          id,
+          label: displayName && displayName !== id ? `${displayName} (${id})` : id,
+        });
+      }
+
+      if (!data.nextPageToken) break;
+      pageToken = data.nextPageToken;
+    }
+
+    const list = Array.from(collected.values()).sort((a, b) => {
+      const pa = scoreGeminiModelPriority(a.id);
+      const pb = scoreGeminiModelPriority(b.id);
+      if (pa !== pb) return pa - pb;
+      return b.id.localeCompare(a.id);
+    });
+
+    if (list.length === 0) {
+      throw new Error('未识别到可用于文本对话的模型，请检查该 API Key 权限或网络状态。');
+    }
+    return list;
+  }
+
+  // OpenAI-compatible /models endpoint
+  const baseUrl = (config.baseUrl || DEFAULT_OPENAI_BASE_URL)
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '');
+  const headers: Record<string, string> = {};
+  if (config.apiKey.trim()) {
+    headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}/models`, { method: 'GET', headers });
+  } catch {
+    throw new Error('无法连接该接口获取模型列表，请检查地址和网络状态。');
+  }
+
+  const rawText = await res.text();
+  let data: {
+    error?: { message?: string } | string;
+    data?: { id?: string }[];
+  } = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(`获取模型列表响应异常（HTTP ${res.status}）`);
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof data.error === 'string'
+        ? data.error
+        : data.error?.message || `获取可用模型失败（HTTP ${res.status}）`;
+    throw new Error(errMsg);
+  }
+
+  const list = (data.data || [])
+    .map((item) => (item.id || '').trim())
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b))
+    .map((id) => ({ id, label: id }));
+
+  if (list.length === 0) {
+    throw new Error('接口未返回可用模型列表，可手动输入模型名称。');
+  }
+  return list;
+}
+
 async function callGeminiDirect(
   config: DesktopAiConfig,
   spec: PromptSpec
@@ -325,7 +487,7 @@ async function callGeminiDirect(
     throw new Error('请先在「设置 → AI 接口配置」中填写 Google AI Studio API Key。');
   }
   const baseUrl = (config.baseUrl || DEFAULT_GEMINI_BASE_URL).replace(/\/+$/, '');
-  const model = (config.model || DEFAULT_GEMINI_MODEL).trim();
+  const model = normalizeGeminiModelId(config.model || DEFAULT_GEMINI_MODEL);
   const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
 
   const generationConfig: Record<string, unknown> = {
@@ -529,5 +691,5 @@ export async function testDesktopAiConnection(
     normalized.provider === 'gemini'
       ? await callGeminiDirect(normalized, spec)
       : await callOpenAiCompatibleDirect(normalized, spec);
-  return `连接成功：${reply.slice(0, 32)}`;
+  return `连接成功（${normalized.model}）：${reply.slice(0, 32)}`;
 }
