@@ -10,10 +10,14 @@ export function stripMarkdownPreview(text: string): string {
   return text
     .replace(/\r\n/g, '\n')
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^(?:-{3,}|\*{3,}|_{3,})\s*$/gm, ' ')
-    .replace(/^#{1,4}\s*/gm, '')
-    .replace(/^>\s?/gm, '')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*([-*+]|\d+[.)])\s+/gm, '')
     .replace(/(\*\*\*|\*\*|__|~~|`)/g, '')
+    .replace(/(^|\s)[*_](?=\S)|(?<=\S)[*_](?=\s|$)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
