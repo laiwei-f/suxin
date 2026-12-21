@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUp,
   BookmarkPlus,
@@ -13,6 +13,7 @@ import {
   Loader2,
   MapPinned,
   Sparkles,
+  Square,
   Users,
   X,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ interface AssistantPanelProps {
   aiAnswer: string | null;
   aiError: string | null;
   onAskAi: (questionText?: string, overrideMode?: AiMode) => void;
+  onCancelAi?: () => void;
   onSaveAnswerAsNote: (question: string, answer: string) => void;
   aiHistory: AiHistoryEntry[];
   onRunChapterAnalysis: (focus: 'deep' | 'dilemma' | 'glossary') => void;
@@ -56,6 +58,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   aiAnswer,
   aiError,
   onAskAi,
+  onCancelAi,
   onSaveAnswerAsNote,
   aiHistory,
   onRunChapterAnalysis,
@@ -71,6 +74,19 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!aiLoading) {
+      setElapsedSec(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - start) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [aiLoading]);
 
   const chapterHistory = aiHistory.filter(
     (item) => item.bookId === book.id || item.chapterId === chapter.id
@@ -284,19 +300,30 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                   <span className="text-[11px] text-slate-400 truncate">
                     基于《{chapter.chapterTitle}》
                   </span>
-                  <button
-                    type="button"
-                    disabled={aiLoading || !prompt.trim()}
-                    onClick={() => onAskAi()}
-                    title="发送提问"
-                    className="w-8 h-8 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-200 dark:disabled:bg-slate-700 text-white flex items-center justify-center transition-colors shrink-0"
-                  >
-                    {aiLoading ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <ArrowUp className="w-4 h-4" />
-                    )}
-                  </button>
+                  {aiLoading && onCancelAi ? (
+                    <button
+                      type="button"
+                      onClick={onCancelAi}
+                      title="停止生成"
+                      className="w-8 h-8 rounded-xl bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center transition-colors shrink-0"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={aiLoading || !prompt.trim()}
+                      onClick={() => onAskAi()}
+                      title="发送提问"
+                      className="w-8 h-8 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-200 dark:disabled:bg-slate-700 text-white flex items-center justify-center transition-colors shrink-0"
+                    >
+                      {aiLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ArrowUp className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -338,10 +365,32 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
               )}
 
               {aiLoading && (
-                <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/40 p-3.5 space-y-2 animate-pulse">
-                  <div className="h-3 bg-slate-200 dark:bg-slate-700 rounded-md w-1/3" />
-                  <div className="h-3 bg-slate-200 dark:bg-slate-700 rounded-md w-full" />
-                  <div className="h-3 bg-slate-200 dark:bg-slate-700 rounded-md w-5/6" />
+                <div className="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/40 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between text-[11.5px] text-slate-500 dark:text-slate-400">
+                    <span className="flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB]" />
+                      <span>正在生成…（{elapsedSec}s）</span>
+                    </span>
+                    {onCancelAi && (
+                      <button
+                        type="button"
+                        onClick={onCancelAi}
+                        className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 transition-colors"
+                      >
+                        停止
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2 animate-pulse">
+                    <div className="h-3 bg-slate-200 dark:bg-slate-700 rounded-md w-1/3" />
+                    <div className="h-3 bg-slate-200 dark:bg-slate-700 rounded-md w-full" />
+                    <div className="h-3 bg-slate-200 dark:bg-slate-700 rounded-md w-5/6" />
+                  </div>
+                  {elapsedSec >= 10 && (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400 leading-relaxed">
+                      响应较慢，可能是当前模型耗时较长或网络/代理卡顿；超过 45 秒会自动超时提示，也可随时点击“停止”。
+                    </p>
+                  )}
                 </div>
               )}
 

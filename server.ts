@@ -101,6 +101,7 @@ app.post('/api/ai/analyze', async (req, res) => {
     const {
       passage = '',
       translation = '',
+      contextParagraph = '',
       bookTitle = '',
       chapterTitle = '',
       focus = 'deep',
@@ -116,6 +117,9 @@ app.post('/api/ai/analyze', async (req, res) => {
       });
     }
 
+    const isDefine = focus === 'define';
+    const safeContext = typeof contextParagraph === 'string' ? contextParagraph.trim() : '';
+
     const focusPrompt =
       focus === 'dilemma'
         ? '请将这段文本的核心历史/人生抉择提炼为一个“思辨推演”问题，列出2-3种可能选择、各自的历史逻辑与深远影响。'
@@ -123,10 +127,18 @@ app.post('/api/ai/analyze', async (req, res) => {
           ? '请解析这段文本中的核心名物典章、官职制度、重点实词与历史人物，给出简明精准的训诂释义。'
           : '请对这段文本做“精读解析”：1）核心主旨提炼；2）关键词句训诂与白话疏通；3）历史背景或义理启发；4）推荐 2-3 个适合标注的批注标签。';
 
+    const inputPrompt = isDefine
+      ? `书籍：《${bookTitle}》· ${chapterTitle}\n选中词句：${passage.slice(0, 500)}\n${safeContext ? `所在语境（仅用于判断词义，不要分析整段）：${safeContext.slice(0, 600)}\n` : ''}\n请简明回答：\n1. **词义**：该词句的基本含义；\n2. **语境义**：它在这个句子里具体指什么或起什么作用（1-2句话）；\n3. **补充**：如有必要的历史/文化背景、器物常识或典故，用1-2句话点明（没有则省略）。`
+      : `典籍：《${bookTitle}》· ${chapterTitle}\n原文：${passage.slice(0, 2500)}\n${translation ? `参考译文：${translation.slice(0, 2000)}\n` : ''}\n任务：${focusPrompt}`;
+
+    const systemInstruction = isDefine
+      ? '你是博学且克制的阅读词典助手。用户选中了书中的一个词或短句，请你只聚焦解释该词句本身，切勿展开分析整段、整章或全书主旨，也不要推荐批注标签。语言简洁自然，适配现代小说与古典文献。'
+      : '你是专攻古籍文献与经典精读的学者，回答条理清晰、分点明快、语言典雅准确。';
+
     const interaction = await ai.interactions.create({
       model: 'gemini-4-hydrogen',
-      input: `典籍：《${bookTitle}》· ${chapterTitle}\n原文：${passage.slice(0, 2500)}\n${translation ? `参考译文：${translation.slice(0, 2000)}\n` : ''}\n任务：${focusPrompt}`,
-      system_instruction: '你是专攻古籍文献与经典精读的学者，回答条理清晰、分点明快、语言典雅准确。',
+      input: inputPrompt,
+      system_instruction: systemInstruction,
       generation_config: { thinking_level: 'low' },
       store: false,
     });

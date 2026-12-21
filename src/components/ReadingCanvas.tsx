@@ -10,6 +10,7 @@ import {
   Edit3,
   GitFork,
   MapPin,
+  Maximize2,
   MessageSquarePlus,
   PanelLeft,
   PanelRight,
@@ -20,6 +21,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { MarkdownContent } from './MarkdownContent';
 import {
   formatCalendarLabel,
   formatLifeDate,
@@ -124,7 +126,11 @@ interface ReadingCanvasProps {
   onToggleToc: () => void;
   assistantOpen: boolean;
   onToggleAssistant: () => void;
-  onAskAiForPassage: (text: string, focus?: 'deep' | 'dilemma' | 'glossary') => void;
+  onAskAiForPassage: (
+    text: string,
+    focus?: 'deep' | 'dilemma' | 'glossary' | 'define',
+    contextParagraph?: string
+  ) => void;
   onExportChapterMarkdown: () => void;
   onOpenMindMap: () => void;
   onSelectChapter: (bookId: string, chapterId: string) => void;
@@ -628,6 +634,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   } | null>(null);
 
   const [entityComposer, setEntityComposer] = useState<EntityComposerDraft | null>(null);
+  const [viewedAnnotation, setViewedAnnotation] = useState<AnnotationItem | null>(null);
+  const [copiedAnnId, setCopiedAnnId] = useState<string | null>(null);
 
   const [focusedAnnId, setFocusedAnnId] = useState<string | null>(focusedAnnotationId || null);
   const [leaderLine, setLeaderLine] = useState<LeaderLineCoords | null>(null);
@@ -635,10 +643,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   useEffect(() => {
     setSelectionPopover(null);
     setViewedEntity(null);
+    setViewedAnnotation(null);
     setEntityComposer(null);
     setFocusedAnnId(focusedAnnotationId || null);
     if (!focusedAnnotationId) setLeaderLine(null);
   }, [chapter.id, focusedAnnotationId]);
+
+  useEffect(() => {
+    if (!viewedAnnotation) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setViewedAnnotation(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewedAnnotation]);
 
   useEffect(() => {
     if (focusedAnnotationId) {
@@ -1369,7 +1387,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             <button
               type="button"
               onClick={() => {
-                onAskAiForPassage(selectionPopover.text, 'deep');
+                const ctxPara =
+                  chapter.paragraphs.find((p) => p.id === selectionPopover.paragraphId)
+                    ?.originalText || '';
+                onAskAiForPassage(selectionPopover.text, 'define', ctxPara);
                 setSelectionPopover(null);
               }}
               className="px-2 py-1 rounded-xl hover:bg-white/15 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
@@ -1927,6 +1948,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                         const isFocused = focusedAnnId === ann.id;
                         const isJumpMatch = isFocused && focusedAnnotationId === ann.id;
                         const isDimmed = Boolean(focusedAnnId && !isFocused);
+                        const isLongNote = Boolean(
+                          ann.note &&
+                            (ann.note.length > 130 || ann.note.split(/\r?\n/).length > 4)
+                        );
                         return (
                           <div
                             key={ann.id}
@@ -1935,7 +1960,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                               e.stopPropagation();
                               setFocusedAnnId((prev) => (prev === ann.id ? null : ann.id));
                             }}
-                            title="点击显示与原文之间的定位引导线"
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              setViewedAnnotation(ann);
+                            }}
+                            title="单击显示定位引导线，双击查看批注详情"
                             className={`rounded-xl border px-3.5 py-2.5 cursor-pointer transition-all ${style.card} ${
                               isFocused
                                 ? 'ring-2 ring-blue-500/90 shadow-md'
@@ -1961,8 +1990,17 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                               </div>
                               <div
                                 onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => e.stopPropagation()}
                                 className="flex items-center gap-0.5 shrink-0"
                               >
+                                <button
+                                  type="button"
+                                  onClick={() => setViewedAnnotation(ann)}
+                                  title="批注详情"
+                                  className="p-1 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Maximize2 className="w-3.5 h-3.5" />
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -1998,8 +2036,34 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                               </div>
                             )}
                             {ann.note && (
-                              <div className="mt-1.5 font-sans text-[13px] text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
-                                {ann.note}
+                              <div className="mt-1.5 font-sans">
+                                <div
+                                  className={
+                                    isLongNote
+                                      ? 'max-h-[108px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_62%,transparent_100%)]'
+                                      : ''
+                                  }
+                                >
+                                  <MarkdownContent
+                                    content={ann.note}
+                                    size="sm"
+                                    className="text-slate-800 dark:text-slate-100"
+                                  />
+                                </div>
+                                {isLongNote && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setViewedAnnotation(ann);
+                                    }}
+                                    onDoubleClick={(e) => e.stopPropagation()}
+                                    className={`mt-1.5 inline-flex items-center gap-1 text-[11.5px] font-medium hover:underline ${style.badge}`}
+                                  >
+                                    <span>批注详情 · 查看全部</span>
+                                    <ChevronRight className="w-3 h-3" />
+                                  </button>
+                                )}
                               </div>
                             )}
                           </div>
@@ -2386,6 +2450,139 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Annotation Full Detail Modal */}
+      {viewedAnnotation && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setViewedAnnotation(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    COLOR_STYLES[viewedAnnotation.color].dot
+                  }`}
+                />
+                <span
+                  className={`text-sm font-semibold ${
+                    COLOR_STYLES[viewedAnnotation.color].badge
+                  }`}
+                >
+                  批注详情
+                </span>
+                {viewedAnnotation.tags.length > 0 && (
+                  <span className="text-xs text-slate-400 truncate">
+                    · {viewedAnnotation.tags.join(' · ')}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewedAnnotation(null)}
+                title="关闭"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              {viewedAnnotation.quote && (
+                <div
+                  className={`border-l-2 pl-3.5 py-2 rounded-r-xl bg-slate-50 dark:bg-slate-800/60 font-classical text-[13.5px] text-slate-700 dark:text-slate-200 leading-relaxed ${
+                    COLOR_STYLES[viewedAnnotation.color].quoteBorder
+                  }`}
+                >
+                  “{viewedAnnotation.quote}”
+                </div>
+              )}
+
+              {viewedAnnotation.note ? (
+                <div className="font-sans">
+                  <MarkdownContent
+                    content={viewedAnnotation.note}
+                    size="sm"
+                    className="text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400 italic">暂无文字批注心得</p>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1.5">
+                {viewedAnnotation.note && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(viewedAnnotation.note);
+                      setCopiedAnnId(viewedAnnotation.id);
+                      setTimeout(() => setCopiedAnnId(null), 1600);
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+                  >
+                    {copiedAnnId === viewedAnnotation.id ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>复制全文</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewedAnnotation;
+                    setViewedAnnotation(null);
+                    setComposer({
+                      mode: 'edit',
+                      annotationId: target.id,
+                      paragraphId: target.paragraphId,
+                      quote: target.quote,
+                      note: target.note,
+                      color: target.color,
+                      tagsInput: target.tags.join(' '),
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 hover:border-blue-300 flex items-center gap-1.5 transition-colors"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>编辑</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAnnotation(viewedAnnotation.id);
+                    setViewedAnnotation(null);
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-500 hover:text-rose-600 hover:border-rose-300 flex items-center gap-1.5 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>删除</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewedAnnotation(null)}
+                className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

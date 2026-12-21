@@ -1,5 +1,6 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { ArrowUpRight, BookOpenCheck, MapPin, Search, Sparkles, User, Users, X } from 'lucide-react';
+import { stripMarkdownPreview } from './MarkdownContent';
 import {
   formatCalendarLabel,
   formatLifeDate,
@@ -167,7 +168,7 @@ export const GlobalSearchModal: React.FC<{
                         “{n.quote}”
                       </p>
                       <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                        {n.note}
+                        {stripMarkdownPreview(n.note)}
                       </p>
                     </button>
                   ))}

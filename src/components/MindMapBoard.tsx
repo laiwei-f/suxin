@@ -14,6 +14,7 @@ import {
   FoldHorizontal,
   Download,
 } from 'lucide-react';
+import { MarkdownContent, stripMarkdownPreview } from './MarkdownContent';
 import {
   AnnotationItem,
   BookData,
@@ -827,7 +828,7 @@ export const MindMapBoard: React.FC<MindMapBoardProps> = ({
                   {isRevealed ? (
                     node.note ? (
                       <div className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2 leading-snug">
-                        {node.note}
+                        {stripMarkdownPreview(node.note)}
                       </div>
                     ) : (
                       <div className="text-[11px] text-slate-400 italic">重点划线摘录</div>
@@ -921,9 +922,9 @@ export const MindMapBoard: React.FC<MindMapBoardProps> = ({
             )}
 
             {activeLeaf.note && (
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap max-h-36 overflow-y-auto">
-                {activeLeaf.note}
-              </p>
+              <div className="max-h-56 overflow-y-auto pr-1">
+                <MarkdownContent content={activeLeaf.note} />
+              </div>
             )}
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">

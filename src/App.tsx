@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AiConfigModal } from './components/AiConfigModal';
 import { AssistantPanel } from './components/AssistantPanel';
 import { BookshelfView } from './components/BookshelfView';
@@ -137,11 +137,27 @@ function ReaderWorkspace() {
     setActiveTab('mindmap');
   }, []);
 
+  const aiAbortRef = useRef<AbortController | null>(null);
+
+  const handleCancelAi = useCallback(() => {
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
+    }
+    setAiLoading(false);
+  }, []);
+
   const handleAskAi = useCallback(
     async (questionOverride?: string, modeOverride?: AiMode) => {
       if (!currentBook || !currentChapter) return;
       const q = (questionOverride ?? aiPrompt).trim();
       if (!q) return;
+
+      if (aiAbortRef.current) {
+        aiAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      aiAbortRef.current = controller;
 
       const mode = modeOverride ?? aiMode;
       setAssistantOpen(true);
@@ -153,13 +169,18 @@ function ReaderWorkspace() {
           .map((p) => `[${p.indexLabel}] ${p.originalText}\n译：${p.translation}`)
           .join('\n\n');
 
-        const data = await postAiJson<{ answer: string }>('/api/ai/ask', {
-          question: q,
-          mode,
-          bookTitle: currentBook.title,
-          chapterTitle: currentChapter.chapterTitle,
-          contextText,
-        });
+        const data = await postAiJson<{ answer: string }>(
+          '/api/ai/ask',
+          {
+            question: q,
+            mode,
+            bookTitle: currentBook.title,
+            chapterTitle: currentChapter.chapterTitle,
+            contextText,
+          },
+          { signal: controller.signal }
+        );
+        if (controller.signal.aborted) return;
         setAiAnswer(data.answer);
         await store.saveAiHistory({
           bookId: currentBook.id,
@@ -169,47 +190,86 @@ function ReaderWorkspace() {
           answer: data.answer,
         });
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
         setAiError(err instanceof Error ? err.message : '请求异常，请重试');
       } finally {
-        setAiLoading(false);
+        if (aiAbortRef.current === controller) {
+          aiAbortRef.current = null;
+          setAiLoading(false);
+        }
       }
     },
     [aiMode, aiPrompt, currentBook, currentChapter, store]
   );
 
   const handleAnalyzePassage = useCallback(
-    async (passageText: string, focus: 'deep' | 'dilemma' | 'glossary' = 'deep') => {
+    async (
+      passageText: string,
+      focus: 'deep' | 'dilemma' | 'glossary' | 'define' = 'deep',
+      contextParagraph?: string
+    ) => {
       if (!currentBook || !currentChapter) return;
+      if (aiAbortRef.current) {
+        aiAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      aiAbortRef.current = controller;
+
       setAssistantOpen(true);
       setAiLoading(true);
       setAiError(null);
+      const preview = passageText.length > 36 ? `${passageText.slice(0, 36)}…` : passageText;
       setAiPrompt(
         focus === 'dilemma'
           ? `推演《${currentChapter.chapterTitle}》关键历史抉择`
           : focus === 'glossary'
-            ? `训诂词义与名物考据：${passageText.slice(0, 36)}…`
-            : `精读解析：${passageText.slice(0, 36)}…`
+            ? `训诂词义与名物考据：${preview}`
+            : focus === 'define'
+              ? `词句释义：${preview}`
+              : `精读解析：${preview}`
       );
 
       try {
-        const data = await postAiJson<{ result: string }>('/api/ai/analyze', {
-          passage: passageText,
-          bookTitle: currentBook.title,
-          chapterTitle: currentChapter.chapterTitle,
-          focus,
-        });
+        const data = await postAiJson<{ result: string }>(
+          '/api/ai/analyze',
+          {
+            passage: passageText,
+            contextParagraph: contextParagraph || '',
+            bookTitle: currentBook.title,
+            chapterTitle: currentChapter.chapterTitle,
+            focus,
+          },
+          { signal: controller.signal }
+        );
+        if (controller.signal.aborted) return;
         setAiAnswer(data.result);
+        const modeLabel =
+          focus === 'dilemma'
+            ? '思辨推演'
+            : focus === 'glossary'
+              ? '训诂词典'
+              : focus === 'define'
+                ? '词句释义'
+                : '精读解析';
         await store.saveAiHistory({
           bookId: currentBook.id,
           chapterId: currentChapter.id,
           mode: 'assistant',
-          question: `[${focus === 'dilemma' ? '思辨推演' : focus === 'glossary' ? '训诂词典' : '精读解析'}] ${passageText.slice(0, 60)}`,
+          question: `[${modeLabel}] ${passageText.slice(0, 60)}`,
           answer: data.result,
         });
       } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
         setAiError(err instanceof Error ? err.message : '解析服务异常');
       } finally {
-        setAiLoading(false);
+        if (aiAbortRef.current === controller) {
+          aiAbortRef.current = null;
+          setAiLoading(false);
+        }
       }
     },
     [currentBook, currentChapter, store]
@@ -407,6 +467,7 @@ function ReaderWorkspace() {
                 aiAnswer={aiAnswer}
                 aiError={aiError}
                 onAskAi={handleAskAi}
+                onCancelAi={handleCancelAi}
                 onSaveAnswerAsNote={handleSaveAnswerAsNote}
                 aiHistory={store.aiHistory}
                 onRunChapterAnalysis={handleRunChapterAnalysis}

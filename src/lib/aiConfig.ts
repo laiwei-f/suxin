@@ -123,6 +123,57 @@ interface PromptSpec {
   userPrompt: string;
   jsonMode: boolean;
   responseSchema?: Record<string, unknown>;
+  maxOutputTokens?: number;
+}
+
+export interface DesktopAiRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+const DEFAULT_AI_TIMEOUT_MS = 45_000;
+const DEFAULT_MODELS_TIMEOUT_MS = 20_000;
+const DEFAULT_TEST_TIMEOUT_MS = 25_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  timeoutMessage: string,
+  networkMessage: string,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw Object.assign(new Error('已取消请求'), { name: 'AbortError' });
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      throw Object.assign(new Error('已取消请求'), { name: 'AbortError' });
+    }
+    if (timedOut) {
+      throw new Error(timeoutMessage);
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new Error(networkMessage);
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 function buildPromptSpec(path: string, payload: unknown): PromptSpec {
@@ -158,9 +209,20 @@ function buildPromptSpec(path: string, payload: unknown): PromptSpec {
       throw new Error('缺少需要解析的原文内容。');
     }
     const translation = String(body.translation || '');
+    const contextParagraph = String(body.contextParagraph || '').trim();
     const bookTitle = String(body.bookTitle || '');
     const chapterTitle = String(body.chapterTitle || '');
     const focus = String(body.focus || 'deep');
+
+    if (focus === 'define') {
+      return {
+        systemInstruction:
+          '你是博学且克制的阅读词典助手。用户选中了书中的一个词或短句，请你只聚焦解释该词句本身，切勿展开分析整段、整章或全书主旨，也不要推荐批注标签。语言简洁自然，适配现代小说与古典文献。',
+        userPrompt: `书籍：《${bookTitle}》· ${chapterTitle}\n选中词句：${passage.slice(0, 500)}\n${contextParagraph ? `所在语境（仅用于判断词义，不要分析整段）：${contextParagraph.slice(0, 600)}\n` : ''}\n请简明回答：\n1. **词义**：该词句的基本含义；\n2. **语境义**：它在这个句子里具体指什么或起什么作用（1-2句话）；\n3. **补充**：如有必要的历史/文化背景、器物常识或典故，用1-2句话点明（没有则省略）。`,
+        jsonMode: false,
+        maxOutputTokens: 600,
+      };
+    }
 
     const focusPrompt =
       focus === 'dilemma'
@@ -326,7 +388,7 @@ function normalizeGeminiModelId(rawModel: string): string {
 }
 
 const EXCLUDED_GEMINI_MODEL_RE =
-  /(?:embedding|imagen|veo|lyria|tts|transcribe|audio|live|aqa|robotics|computer-use|omni|genie|image|banana)/i;
+  /(?:embedding|imagen|veo|lyria|tts|transcribe|audio|live|aqa|robotics|computer-use|omni|genie|image|banana|deep-research|antigravity|decision)/i;
 
 function scoreGeminiModelPriority(id: string): number {
   const lower = id.toLowerCase();
@@ -366,15 +428,16 @@ export async function fetchAvailableDesktopModels(
         ? `${baseUrl}/models?pageSize=100&pageToken=${encodeURIComponent(pageToken)}`
         : `${baseUrl}/models?pageSize=100`;
 
-      let res: Response;
-      try {
-        res = await fetch(url, {
+      const res = await fetchWithTimeout(
+        url,
+        {
           method: 'GET',
           headers: { 'x-goog-api-key': apiKey },
-        });
-      } catch {
-        throw new Error('无法连接 Google AI Studio 获取模型列表，请检查网络或自定义代理地址。');
-      }
+        },
+        DEFAULT_MODELS_TIMEOUT_MS,
+        '获取可用模型列表超时（超过 20 秒），请检查网络或代理状态。',
+        '无法连接 Google AI Studio 获取模型列表，请检查网络或自定义代理地址。'
+      );
 
       const rawText = await res.text();
       let data: {
@@ -440,12 +503,13 @@ export async function fetchAvailableDesktopModels(
     headers.Authorization = `Bearer ${config.apiKey.trim()}`;
   }
 
-  let res: Response;
-  try {
-    res = await fetch(`${baseUrl}/models`, { method: 'GET', headers });
-  } catch {
-    throw new Error('无法连接该接口获取模型列表，请检查地址和网络状态。');
-  }
+  const res = await fetchWithTimeout(
+    `${baseUrl}/models`,
+    { method: 'GET', headers },
+    DEFAULT_MODELS_TIMEOUT_MS,
+    '获取可用模型列表超时（超过 20 秒），请检查网络或代理状态。',
+    '无法连接该接口获取模型列表，请检查地址和网络状态。'
+  );
 
   const rawText = await res.text();
   let data: {
@@ -480,7 +544,8 @@ export async function fetchAvailableDesktopModels(
 
 async function callGeminiDirect(
   config: DesktopAiConfig,
-  spec: PromptSpec
+  spec: PromptSpec,
+  options?: DesktopAiRequestOptions
 ): Promise<string> {
   const apiKey = config.apiKey.trim();
   if (!apiKey) {
@@ -489,10 +554,14 @@ async function callGeminiDirect(
   const baseUrl = (config.baseUrl || DEFAULT_GEMINI_BASE_URL).replace(/\/+$/, '');
   const model = normalizeGeminiModelId(config.model || DEFAULT_GEMINI_MODEL);
   const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
 
   const generationConfig: Record<string, unknown> = {
     temperature: spec.jsonMode ? 0.2 : 0.7,
   };
+  if (spec.maxOutputTokens) {
+    generationConfig.maxOutputTokens = spec.maxOutputTokens;
+  }
   if (spec.jsonMode) {
     generationConfig.responseMimeType = 'application/json';
     if (spec.responseSchema) {
@@ -500,9 +569,9 @@ async function callGeminiDirect(
     }
   }
 
-  let res: Response;
-  try {
-    res = await fetch(endpoint, {
+  const res = await fetchWithTimeout(
+    endpoint,
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -520,10 +589,12 @@ async function callGeminiDirect(
         ],
         generationConfig,
       }),
-    });
-  } catch {
-    throw new Error('无法连接 Google AI Studio 接口，请检查网络、代理或自定义接口地址。');
-  }
+    },
+    timeoutMs,
+    `请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒未响应），可能是当前模型「${model}」响应过慢或网络/代理中断，请切换更快的模型（如 gemini-3.5-flash-lite）或重试。`,
+    '无法连接 Google AI Studio 接口，请检查网络、代理或自定义接口地址。',
+    options?.signal
+  );
 
   const text = await res.text();
   let data: {
@@ -552,13 +623,15 @@ async function callGeminiDirect(
 
 async function callOpenAiCompatibleDirect(
   config: DesktopAiConfig,
-  spec: PromptSpec
+  spec: PromptSpec,
+  options?: DesktopAiRequestOptions
 ): Promise<string> {
   const baseUrl = (config.baseUrl || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
   const model = (config.model || DEFAULT_OPENAI_MODEL).trim();
   const endpoint = baseUrl.endsWith('/chat/completions')
     ? baseUrl
     : `${baseUrl}/chat/completions`;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -575,20 +648,25 @@ async function callOpenAiCompatibleDirect(
     ],
     temperature: spec.jsonMode ? 0.2 : 0.7,
   };
+  if (spec.maxOutputTokens) {
+    reqBody.max_tokens = spec.maxOutputTokens;
+  }
   if (spec.jsonMode) {
     reqBody.response_format = { type: 'json_object' };
   }
 
-  let res: Response;
-  try {
-    res = await fetch(endpoint, {
+  const res = await fetchWithTimeout(
+    endpoint,
+    {
       method: 'POST',
       headers,
       body: JSON.stringify(reqBody),
-    });
-  } catch {
-    throw new Error('无法连接自定义 OpenAI 兼容接口，请检查接口地址和网络状态。');
-  }
+    },
+    timeoutMs,
+    `请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒未响应），可能是当前模型「${model}」响应过慢或网络中断，请重试。`,
+    '无法连接自定义 OpenAI 兼容接口，请检查接口地址和网络状态。',
+    options?.signal
+  );
 
   const rawText = await res.text();
   let data: {
@@ -619,23 +697,27 @@ async function callOpenAiCompatibleDirect(
 export async function callDesktopAi<T = Record<string, unknown>>(
   config: DesktopAiConfig,
   path: string,
-  payload: unknown
+  payload: unknown,
+  options?: DesktopAiRequestOptions
 ): Promise<T> {
   if (config.provider === 'proxy') {
     const proxyUrl = config.proxyUrl.replace(/\/+$/, '');
     if (!proxyUrl) {
       throw new Error('请先在「设置 → AI 接口配置」中填写代理服务端地址。');
     }
-    let res: Response;
-    try {
-      res = await fetch(`${proxyUrl}${path}`, {
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+    const res = await fetchWithTimeout(
+      `${proxyUrl}${path}`,
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-      });
-    } catch {
-      throw new Error('无法连接自建 AI 代理服务，请检查地址和网络状态。');
-    }
+      },
+      timeoutMs,
+      `请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒未响应），请检查代理服务状态或重试。`,
+      '无法连接自建 AI 代理服务，请检查地址和网络状态。',
+      options?.signal
+    );
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
       throw new Error(`AI 服务响应异常（HTTP ${res.status}）`);
@@ -650,8 +732,8 @@ export async function callDesktopAi<T = Record<string, unknown>>(
   const spec = buildPromptSpec(path, payload);
   const outputText =
     config.provider === 'gemini'
-      ? await callGeminiDirect(config, spec)
-      : await callOpenAiCompatibleDirect(config, spec);
+      ? await callGeminiDirect(config, spec, options)
+      : await callOpenAiCompatibleDirect(config, spec, options);
 
   if (path === '/api/ai/ask') {
     return { answer: outputText } as T;
@@ -670,12 +752,13 @@ export async function testDesktopAiConnection(
     if (!normalized.proxyUrl) {
       throw new Error('请先填写服务端地址。');
     }
-    let res: Response;
-    try {
-      res = await fetch(`${normalized.proxyUrl}/api/health`, { method: 'GET' });
-    } catch {
-      throw new Error('无法连接该服务端地址，请确认服务已启动且支持跨域访问。');
-    }
+    const res = await fetchWithTimeout(
+      `${normalized.proxyUrl}/api/health`,
+      { method: 'GET' },
+      DEFAULT_TEST_TIMEOUT_MS,
+      '连接测试超时（超过 25 秒），请检查服务端地址与网络状态。',
+      '无法连接该服务端地址，请确认服务已启动且支持跨域访问。'
+    );
     if (!res.ok) {
       throw new Error(`服务端健康检查失败（HTTP ${res.status}）`);
     }
@@ -686,10 +769,13 @@ export async function testDesktopAiConnection(
     systemInstruction: '你是连接测试助手，只需简短回复。',
     userPrompt: '请回复四个字：连接成功',
     jsonMode: false,
+    maxOutputTokens: 32,
   };
   const reply =
     normalized.provider === 'gemini'
-      ? await callGeminiDirect(normalized, spec)
-      : await callOpenAiCompatibleDirect(normalized, spec);
+      ? await callGeminiDirect(normalized, spec, { timeoutMs: DEFAULT_TEST_TIMEOUT_MS })
+      : await callOpenAiCompatibleDirect(normalized, spec, {
+          timeoutMs: DEFAULT_TEST_TIMEOUT_MS,
+        });
   return `连接成功（${normalized.model}）：${reply.slice(0, 32)}`;
 }

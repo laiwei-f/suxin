@@ -3,6 +3,19 @@ import React from 'react';
 interface MarkdownContentProps {
   content: string;
   className?: string;
+  size?: 'xs' | 'sm';
+}
+
+export function stripMarkdownPreview(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^(?:-{3,}|\*{3,}|_{3,})\s*$/gm, ' ')
+    .replace(/^#{1,4}\s*/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/(\*\*\*|\*\*|__|~~|`)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 const INLINE_TOKEN_RE =
@@ -73,6 +86,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   content,
   className = '',
+  size = 'xs',
 }) => {
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];
@@ -113,7 +127,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
       blocks.push(
         <hr
           key={`hr-${blockKey++}`}
-          className="my-2.5 border-blue-200/70 dark:border-slate-700/80"
+          className="my-2.5 border-slate-300/60 dark:border-slate-700/80"
         />
       );
       i++;
@@ -127,11 +141,17 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
       const text = headingMatch[2].trim();
       const key = `h-${blockKey++}`;
       const styleClass =
-        level === 1
-          ? 'text-[14px] font-bold text-slate-950 dark:text-white pt-1.5 pb-0.5'
-          : level === 2
-            ? 'text-[13px] font-bold text-slate-900 dark:text-slate-50 pt-1.5 pb-0.5'
-            : 'text-[12.5px] font-semibold text-[#1E3A8A] dark:text-blue-300 pt-1';
+        size === 'sm'
+          ? level === 1
+            ? 'text-[15px] font-bold text-slate-950 dark:text-white pt-1.5 pb-0.5'
+            : level === 2
+              ? 'text-[14px] font-bold text-slate-900 dark:text-slate-50 pt-1.5 pb-0.5'
+              : 'text-[13px] font-semibold text-[#1E3A8A] dark:text-blue-300 pt-1'
+          : level === 1
+            ? 'text-[14px] font-bold text-slate-950 dark:text-white pt-1.5 pb-0.5'
+            : level === 2
+              ? 'text-[13px] font-bold text-slate-900 dark:text-slate-50 pt-1.5 pb-0.5'
+              : 'text-[12.5px] font-semibold text-[#1E3A8A] dark:text-blue-300 pt-1';
       blocks.push(
         <div key={key} className={styleClass}>
           {renderInline(text, key)}
@@ -236,5 +256,6 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
     );
   }
 
-  return <div className={`space-y-2 text-xs ${className}`}>{blocks}</div>;
+  const textSizeClass = size === 'sm' ? 'text-[13px]' : 'text-xs';
+  return <div className={`space-y-2 ${textSizeClass} ${className}`}>{blocks}</div>;
 };
