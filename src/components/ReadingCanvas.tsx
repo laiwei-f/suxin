@@ -605,16 +605,62 @@ type ViewedEntity =
   | { source: 'builtin'; entity: EntityInfo }
   | { source: 'user'; mark: UserEntityMark };
 
+const MARGINALIA_CARD_ANCHOR_Y = 20;
+
 interface LeaderLineCoords {
   x1: number;
-  y1: number;
   railY: number;
-  gutterX: number;
-  isMidLine: boolean;
+  channelX: number;
+  isSideBySide: boolean;
   x2: number;
   y2: number;
   color: HighlightColor;
   strokeHex?: string;
+}
+
+function buildOrthogonalLeaderPath(
+  x1: number,
+  railY: number,
+  channelX: number,
+  x2: number,
+  y2: number,
+  isSideBySide: boolean
+): string {
+  if (!isSideBySide) {
+    // Stacked mobile view: short crisp vertical elbow into the card top edge
+    const midY = Math.round((railY + y2) / 2);
+    if (Math.abs(x2 - x1) <= 2) return `M ${x1} ${railY} L ${x2} ${y2}`;
+    return `M ${x1} ${railY} L ${x1} ${midY} L ${x2} ${midY} L ${x2} ${y2}`;
+  }
+
+  const dy = y2 - railY;
+  if (Math.abs(dy) <= 2) {
+    // Perfectly straight horizontal rule along the empty inter-line gap
+    return `M ${x1} ${railY} L ${x2} ${railY}`;
+  }
+
+  const dir = dy > 0 ? 1 : -1;
+  const cx = Math.round(Math.max(x1 + 2, Math.min(x2 - 2, channelX)));
+  const maxR = Math.min(
+    7,
+    Math.abs(dy) / 2,
+    Math.max(0, cx - x1),
+    Math.max(0, x2 - cx)
+  );
+  const r = Math.max(0, Math.round(maxR));
+
+  if (r < 2) {
+    return `M ${x1} ${railY} L ${cx} ${railY} L ${cx} ${y2} L ${x2} ${y2}`;
+  }
+
+  return [
+    `M ${x1} ${railY}`,
+    `L ${cx - r} ${railY}`,
+    `Q ${cx} ${railY} ${cx} ${railY + dir * r}`,
+    `L ${cx} ${y2 - dir * r}`,
+    `Q ${cx} ${y2} ${cx + r} ${y2}`,
+    `L ${x2} ${y2}`,
+  ].join(' ');
 }
 
 export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
@@ -1101,7 +1147,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               (r) => r.width > 0.5 && r.height > 0.5
             );
             if (rects.length > 0) {
-              idealY = rects[0].top - laneRect.top - 6;
+              // Align card anchor point exactly with the inter-line gap right below the highlighted phrase
+              const railY = rects[0].bottom + 3;
+              idealY = railY - laneRect.top - MARGINALIA_CARD_ANCHOR_Y;
               break;
             }
           }
@@ -1117,29 +1165,72 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           }
         }
 
+        const isFocusedItem =
+          item.kind === 'annotation' && focusedAnnId === item.ann.id;
+
         return {
           key: item.key,
-          idealY: Math.max(0, idealY),
+          paragraphId: item.paragraphId,
+          idealY: Math.round(Math.max(0, idealY)),
           height: Math.max(40, height),
           order: idx,
+          isFocusedItem,
         };
       });
 
       measured.sort((a, b) => a.idealY - b.idealY || a.order - b.order);
 
-      // Stagger overlapping cards like fanned index cards (header peek stays visible & clickable)
-      const PEEK_STEP = 38;
+      // Group cards that share the same vertical anchor line / paragraph so one paragraph's stack
+      // stays tight and NEVER pushes subsequent paragraphs' annotations out of sync with their prose.
+      const groups: (typeof measured)[] = [];
+      for (const m of measured) {
+        const lastGroup = groups[groups.length - 1];
+        if (
+          lastGroup &&
+          ((lastGroup[0].paragraphId === m.paragraphId &&
+            Math.abs(m.idealY - lastGroup[0].idealY) < 28) ||
+            Math.abs(m.idealY - lastGroup[0].idealY) < 18)
+        ) {
+          lastGroup.push(m);
+        } else {
+          groups.push([m]);
+        }
+      }
+
+      const DEFAULT_PEEK_STEP = 34;
+      const MIN_PEEK_STEP = 14;
+      const NEXT_GROUP_CLEARANCE = 28;
       const tops: Record<string, number> = {};
       const order: Record<string, number> = {};
-      let prevY = -PEEK_STEP;
       let maxBottom = 0;
-      measured.forEach((m, idx) => {
-        const y = Math.round(Math.max(m.idealY, prevY + PEEK_STEP));
-        tops[m.key] = y;
-        order[m.key] = idx;
-        prevY = y;
-        maxBottom = Math.max(maxBottom, y + m.height + 12);
+      let flatOrder = 0;
+
+      groups.forEach((group, gIdx) => {
+        const baseY = group[0].idealY;
+        const nextGroup = groups[gIdx + 1];
+        const count = group.length;
+
+        let step = DEFAULT_PEEK_STEP;
+        if (count > 1 && nextGroup) {
+          const available = Math.max(
+            0,
+            nextGroup[0].idealY - baseY - NEXT_GROUP_CLEARANCE
+          );
+          step = Math.min(
+            DEFAULT_PEEK_STEP,
+            Math.max(MIN_PEEK_STEP, Math.floor(available / (count - 1)))
+          );
+        }
+
+        group.forEach((m, i) => {
+          // Focused card always snaps directly to its exact source line so prose & note stay 1:1 synced
+          const y = m.isFocusedItem ? m.idealY : Math.round(baseY + i * step);
+          tops[m.key] = y;
+          order[m.key] = flatOrder++;
+          maxBottom = Math.max(maxBottom, y + m.height + 12);
+        });
       });
+
       const nextMinHeight = Math.max(0, Math.ceil(maxBottom));
 
       setMarginaliaLayout((prev) => {
@@ -1180,6 +1271,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   }, [
     useFloatingMarginalia,
     floatingMarginaliaItems,
+    focusedAnnId,
     chapter.id,
     prefs.fontSize,
     prefs.showInlineNotes,
@@ -1227,10 +1319,21 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       const wRect = wrapper.getBoundingClientRect();
       const paraRect = paraSourceEl?.getBoundingClientRect();
       const cardRect = cardEl.getBoundingClientRect();
+      const laneRect = marginaliaLaneRef.current?.getBoundingClientRect();
 
-      const x2 = cardRect.left - wRect.left;
-      const y2 = cardRect.top + Math.min(26, cardRect.height / 2) - wRect.top;
-      const gutterX = paraRect ? paraRect.right - wRect.left - 8 : x2 - 28;
+      const x2 = Math.round(cardRect.left - wRect.left);
+      const y2 = Math.round(
+        cardRect.top + Math.min(MARGINALIA_CARD_ANCHOR_Y, cardRect.height / 2) - wRect.top
+      );
+      const isSideBySide = cardRect.left >= (paraRect ? paraRect.right - 8 : wRect.left + wRect.width * 0.45);
+      // Route vertical bends strictly along the empty column divider line (never over body text)
+      const channelX = Math.round(
+        laneRect && laneRect.width > 10
+          ? laneRect.left - wRect.left
+          : paraRect
+            ? (paraRect.right - wRect.left + x2) / 2
+            : x2 - 20
+      );
 
       const allRects: DOMRect[] = [];
       for (const el of markEls) {
@@ -1241,20 +1344,18 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       }
 
       if (allRects.length > 0) {
-        const targetRect = allRects[allRects.length - 1];
-        const markRight = targetRect.right - wRect.left;
-        const markMidY = (targetRect.top + targetRect.bottom) / 2 - wRect.top;
-        const markBottom = targetRect.bottom - wRect.top;
-        const isMidLine = Boolean(paraRect && gutterX - markRight > 24);
+        // Use the first rect (where the quote begins & the card aligns) so line runs horizontally in the gap
+        const firstRect = allRects[0];
+        const railY = Math.round(firstRect.bottom + 3 - wRect.top);
+        const x1 = Math.round(firstRect.right - wRect.left);
 
         setLeaderLine({
-          x1: markRight,
-          y1: isMidLine ? markBottom - 1 : markMidY,
-          railY: markBottom + 4,
-          gutterX,
-          isMidLine,
+          x1,
+          railY,
+          channelX,
+          isSideBySide,
           x2,
-          y2,
+          y2: isSideBySide ? y2 : Math.round(cardRect.top - wRect.top),
           color: ann.color,
           strokeHex: getAnnotationVisualStyle(ann).stroke,
         });
@@ -1262,14 +1363,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       }
 
       if (paraRect) {
+        const fallbackY = Math.round(paraRect.top + Math.min(24, paraRect.height / 2) - wRect.top);
         setLeaderLine({
-          x1: paraRect.right - wRect.left - 10,
-          y1: paraRect.top + Math.min(18, paraRect.height / 2) - wRect.top,
-          railY: paraRect.top + 18 - wRect.top,
-          gutterX,
-          isMidLine: false,
+          x1: Math.round(paraRect.right - wRect.left - 8),
+          railY: isSideBySide ? fallbackY : Math.round(paraRect.bottom + 2 - wRect.top),
+          channelX,
+          isSideBySide,
           x2,
-          y2,
+          y2: isSideBySide ? y2 : Math.round(cardRect.top - wRect.top),
           color: ann.color,
           strokeHex: getAnnotationVisualStyle(ann).stroke,
         });
@@ -1280,6 +1381,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     };
 
     const rafId = requestAnimationFrame(computeLine);
+    const settleId = window.setTimeout(computeLine, 180);
     const wrapper = contentWrapperRef.current;
     const ro = wrapper ? new ResizeObserver(computeLine) : null;
     if (wrapper && ro) ro.observe(wrapper);
@@ -1287,6 +1389,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      window.clearTimeout(settleId);
       ro?.disconnect();
       window.removeEventListener('resize', computeLine);
     };
@@ -1657,28 +1760,32 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         className="flex-1 overflow-y-auto relative"
       >
         <div ref={contentWrapperRef} className="relative px-6 lg:px-12 py-8">
-          {/* Interactive Leader Line SVG Overlay */}
+          {/* Interactive Orthogonal Leader Line SVG Overlay (routes in inter-line gap & empty gutter) */}
           {leaderLine && (
             <svg
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-30"
             >
               {(() => {
-                const { x1, y1, railY, gutterX, isMidLine, x2, y2, color, strokeHex: customStroke } =
-                  leaderLine;
+                const {
+                  x1,
+                  railY,
+                  channelX,
+                  isSideBySide,
+                  x2,
+                  y2,
+                  color,
+                  strokeHex: customStroke,
+                } = leaderLine;
                 const strokeHex = customStroke || COLOR_STYLES[color]?.stroke || '#2563EB';
-                const isSideBySide = x2 > gutterX + 16;
-
-                let d = '';
-                if (isMidLine && isSideBySide) {
-                  const dx = Math.max(32, (x2 - gutterX) * 0.5);
-                  d = `M ${x1} ${y1} L ${x1} ${railY} L ${gutterX} ${railY} C ${gutterX + dx} ${railY}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-                } else if (isSideBySide) {
-                  const dx = Math.max(36, (x2 - x1) * 0.48);
-                  d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-                } else {
-                  d = `M ${x1} ${y1} C ${x1 + 24} ${y1 + 18}, ${x2 - 24} ${y2 - 18}, ${x2} ${y2}`;
-                }
+                const d = buildOrthogonalLeaderPath(
+                  x1,
+                  railY,
+                  channelX,
+                  x2,
+                  y2,
+                  isSideBySide
+                );
 
                 return (
                   <g>
@@ -1686,32 +1793,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       d={d}
                       fill="none"
                       stroke={strokeHex}
-                      strokeOpacity={0.16}
-                      strokeWidth={6}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d={d}
-                      fill="none"
-                      stroke={strokeHex}
                       strokeOpacity={0.9}
-                      strokeWidth={1.75}
-                      strokeDasharray="5 3"
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
-                    <circle
-                      cx={x1}
-                      cy={y1}
-                      r={6}
-                      fill="none"
-                      stroke={strokeHex}
-                      strokeOpacity={0.35}
-                      strokeWidth={1.5}
-                    />
-                    <circle cx={x1} cy={y1} r={3.5} fill={strokeHex} />
-                    <circle cx={x2} cy={y2} r={3.5} fill={strokeHex} />
+                    <circle cx={x1} cy={railY} r={2.5} fill={strokeHex} />
+                    <circle cx={x2} cy={y2} r={3} fill={strokeHex} />
                   </g>
                 );
               })()}
