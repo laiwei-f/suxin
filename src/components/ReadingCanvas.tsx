@@ -21,6 +21,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { resolveDisplayAnnotation } from '../lib/annotationAnchor';
 import { MarkdownContent } from './MarkdownContent';
 import {
   formatCalendarLabel,
@@ -893,16 +894,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     setComposer(null);
   };
 
+  const resolvedChapterAnnotations = useMemo(() => {
+    return annotations
+      .filter((ann) => ann.bookId === book.id && ann.chapterId === chapter.id)
+      .map((ann) => resolveDisplayAnnotation(ann, chapter.paragraphs));
+  }, [annotations, book.id, chapter.id, chapter.paragraphs]);
+
   const annotationsByPara = useMemo(() => {
     const map: Record<string, AnnotationItem[]> = {};
-    for (const ann of annotations) {
-      if (ann.bookId === book.id && ann.chapterId === chapter.id) {
-        if (!map[ann.paragraphId]) map[ann.paragraphId] = [];
-        map[ann.paragraphId].push(ann);
-      }
+    for (const ann of resolvedChapterAnnotations) {
+      if (!map[ann.paragraphId]) map[ann.paragraphId] = [];
+      map[ann.paragraphId].push(ann);
     }
     return map;
-  }, [annotations, book.id, chapter.id]);
+  }, [resolvedChapterAnnotations]);
 
   const entityMarksByPara = useMemo(() => {
     const map: Record<string, UserEntityMark[]> = {};
@@ -969,7 +974,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     const computeLine = () => {
       const wrapper = contentWrapperRef.current;
       if (!wrapper) return;
-      const ann = annotations.find((a) => a.id === focusedAnnId);
+      const ann = resolvedChapterAnnotations.find((a) => a.id === focusedAnnId);
       if (!ann) {
         setLeaderLine(null);
         return;
@@ -1056,7 +1061,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     };
   }, [
     focusedAnnId,
-    annotations,
+    resolvedChapterAnnotations,
     chapter.id,
     prefs.fontSize,
     prefs.showTranslation,

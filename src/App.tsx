@@ -16,6 +16,10 @@ import { TocSidebar } from './components/TocSidebar';
 import { TopNav } from './components/TopNav';
 import { useReaderStore } from './hooks/useReaderStore';
 import { isDesktopAiConfigured, loadDesktopAiConfig } from './lib/aiConfig';
+import {
+  resolveAiAnnotationAnchor,
+  stripAiQuotePrefix,
+} from './lib/annotationAnchor';
 import { isTauriRuntime, postAiJson } from './lib/apiClient';
 import { ActiveTab, AiMode, EntityCategory } from './types/reader';
 
@@ -167,7 +171,29 @@ function ReaderWorkspace() {
       aiAbortRef.current = controller;
 
       const mode = modeOverride ?? aiMode;
-      setAiAnchor(null);
+      const strippedQ = stripAiQuotePrefix(q);
+      setAiAnchor((prev) => {
+        if (
+          prev &&
+          prev.bookId === currentBook.id &&
+          prev.chapterId === currentChapter.id &&
+          strippedQ.text &&
+          (strippedQ.text === prev.quote || q.includes(prev.quote))
+        ) {
+          return prev;
+        }
+        const resolved = resolveAiAnnotationAnchor(q, '', currentChapter.paragraphs);
+        if (resolved) {
+          return {
+            bookId: currentBook.id,
+            chapterId: currentChapter.id,
+            paragraphId: resolved.paragraphId,
+            quote: resolved.quote,
+            tag: resolved.tag,
+          };
+        }
+        return null;
+      });
       setAssistantOpen(true);
       setAiLoading(true);
       setAiError(null);
@@ -317,18 +343,23 @@ function ReaderWorkspace() {
         currentChapter.paragraphs.some((p) => p.id === aiAnchor.paragraphId)
           ? aiAnchor
           : null;
+      const inferredAnchor = matchedAnchor
+        ? null
+        : resolveAiAnnotationAnchor(question, answer, currentChapter.paragraphs);
+      const effectiveAnchor = matchedAnchor || inferredAnchor;
+
       const fallbackPara = currentChapter.paragraphs[0];
-      const targetParaId = matchedAnchor?.paragraphId || fallbackPara?.id;
+      const targetParaId = effectiveAnchor?.paragraphId || fallbackPara?.id;
       if (!targetParaId) return;
 
       const createdId = await store.addAnnotation({
         bookId: currentBook.id,
         chapterId: currentChapter.id,
         paragraphId: targetParaId,
-        quote: (matchedAnchor?.quote || question).slice(0, 1000),
+        quote: (effectiveAnchor?.quote || question).slice(0, 1000),
         note: answer.slice(0, 3900),
         color: 'blue',
-        tags: [matchedAnchor?.tag || 'AI札记'],
+        tags: [effectiveAnchor?.tag || 'AI札记'],
       });
 
       if (createdId) {
