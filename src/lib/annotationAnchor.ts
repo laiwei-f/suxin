@@ -1,7 +1,23 @@
 import { AnnotationItem, ParagraphData } from '../types/reader';
 
+export type AiAnnotationKind = 'define' | 'note' | null;
+
 const AI_QUOTE_PREFIX_RE =
   /^(?:\[?(?:词句释义|精读解析|训诂词义与名物考据|训诂词典|思辨推演)\]?[：:\s]*)+/;
+
+export function getAiAnnotationKind(
+  ann: Pick<AnnotationItem, 'tags' | 'quote'>
+): AiAnnotationKind {
+  const tags = ann.tags || [];
+  if (tags.includes('AI释义')) return 'define';
+  if (tags.includes('AI札记')) return 'note';
+  const q = (ann.quote || '').trim();
+  if (/^\[?词句释义/.test(q)) return 'define';
+  if (/^(?:\[?(?:精读解析|训诂词义与名物考据|训诂词典|思辨推演)\]?|推演《)/.test(q)) {
+    return 'note';
+  }
+  return null;
+}
 
 export function stripAiQuotePrefix(raw: string): {
   text: string;

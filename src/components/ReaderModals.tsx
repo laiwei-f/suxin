@@ -1,5 +1,6 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { ArrowUpRight, BookOpenCheck, MapPin, Search, Sparkles, User, Users, X } from 'lucide-react';
+import { getAiAnnotationKind } from '../lib/annotationAnchor';
 import { stripMarkdownPreview } from './MarkdownContent';
 import {
   formatCalendarLabel,
@@ -154,24 +155,39 @@ export const GlobalSearchModal: React.FC<{
                   <div className="text-[11px] font-semibold text-slate-400 px-1">
                     个人批注匹配 ({results.notes.length})
                   </div>
-                  {results.notes.map((n) => (
-                    <button
-                      key={n.id}
-                      type="button"
-                      onClick={() => {
-                        onJumpToParagraph(n.bookId, n.chapterId, n.paragraphId, n.id);
-                        onClose();
-                      }}
-                      className="w-full text-left p-3 rounded-xl border border-amber-200/70 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 hover:border-amber-400 transition-colors space-y-1"
-                    >
-                      <p className="text-xs font-medium text-slate-800 dark:text-slate-100 line-clamp-1">
-                        “{n.quote}”
-                      </p>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                        {stripMarkdownPreview(n.note)}
-                      </p>
-                    </button>
-                  ))}
+                  {results.notes.map((n) => {
+                    const aiKind = getAiAnnotationKind(n);
+                    return (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          onJumpToParagraph(n.bookId, n.chapterId, n.paragraphId, n.id);
+                          onClose();
+                        }}
+                        className={`w-full text-left p-3 rounded-xl border transition-colors space-y-1 ${
+                          aiKind
+                            ? 'border-violet-200/80 dark:border-violet-800/60 border-dashed bg-violet-50/45 dark:bg-violet-950/25 hover:border-violet-400'
+                            : 'border-amber-200/70 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 hover:border-amber-400'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          {aiKind && (
+                            <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-violet-700 dark:text-violet-300 shrink-0">
+                              <Sparkles className="w-2.5 h-2.5" />
+                              {aiKind === 'define' ? 'AI 释义' : 'AI 札记'}
+                            </span>
+                          )}
+                          <p className="text-xs font-medium text-slate-800 dark:text-slate-100 line-clamp-1">
+                            “{n.quote}”
+                          </p>
+                        </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
+                          {stripMarkdownPreview(n.note)}
+                        </p>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </>

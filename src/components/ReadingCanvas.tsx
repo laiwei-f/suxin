@@ -21,7 +21,10 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { resolveDisplayAnnotation } from '../lib/annotationAnchor';
+import {
+  getAiAnnotationKind,
+  resolveDisplayAnnotation,
+} from '../lib/annotationAnchor';
 import { MarkdownContent } from './MarkdownContent';
 import {
   formatCalendarLabel,
@@ -198,6 +201,37 @@ const COLOR_STYLES: Record<
   },
 };
 
+const AI_ANNOTATION_STYLE = {
+  mark: 'bg-violet-200/55 dark:bg-violet-800/40 text-slate-900 dark:text-violet-100 rounded px-0.5 underline decoration-dotted decoration-violet-500/80 underline-offset-[5px]',
+  markActive: 'ring-2 ring-violet-500/85 bg-violet-200/90 dark:bg-violet-700/60',
+  card: 'bg-violet-50/70 dark:bg-violet-950/30 border-violet-200/90 dark:border-violet-800/60 border-dashed',
+  dot: 'bg-violet-500',
+  badge: 'text-violet-700 dark:text-violet-300',
+  stroke: '#7C3AED',
+  quoteBorder: 'border-violet-300 dark:border-violet-700',
+  focusRing: 'ring-2 ring-violet-500/90 shadow-md',
+};
+
+function getAnnotationVisualStyle(ann: AnnotationItem) {
+  const aiKind = getAiAnnotationKind(ann);
+  if (aiKind) {
+    return {
+      ...AI_ANNOTATION_STYLE,
+      isAi: true,
+      aiKind,
+      title: aiKind === 'define' ? 'AI 释义' : 'AI 札记',
+    };
+  }
+  const base = COLOR_STYLES[ann.color] || COLOR_STYLES.amber;
+  return {
+    ...base,
+    focusRing: 'ring-2 ring-blue-500/90 shadow-md',
+    isAi: false,
+    aiKind: null as null,
+    title: '批注笔记',
+  };
+}
+
 function isMeaningfulTranslation(t?: string): boolean {
   if (!t) return false;
   const s = t.trim();
@@ -320,7 +354,7 @@ function isChapterHeadingParagraph(
 
 function renderHighlightedString(
   text: string,
-  highlights: { quote: string; color: HighlightColor; id: string }[],
+  highlights: { quote: string; color: HighlightColor; id: string; isAi?: boolean }[],
   focusedAnnId: string | null,
   onClickHighlight: (id: string) => void
 ): React.ReactNode {
@@ -331,6 +365,7 @@ function renderHighlightedString(
     end: number;
     id: string;
     color: HighlightColor;
+    isAi?: boolean;
   }
 
   const intervals: SpanInterval[] = [];
@@ -348,7 +383,7 @@ function renderHighlightedString(
       }
     }
     if (idx !== -1 && len > 0) {
-      intervals.push({ start: idx, end: idx + len, id: h.id, color: h.color });
+      intervals.push({ start: idx, end: idx + len, id: h.id, color: h.color, isAi: h.isAi });
     }
   }
 
@@ -398,10 +433,16 @@ function renderHighlightedString(
             ? `此处共有 ${covering.length} 条批注，点击切换定位`
             : '点击定位对应批注与引导线'
         }
-        className={`cursor-pointer transition-all hover:opacity-85 ${COLOR_STYLES[primary.color].mark} ${
-          isFocused ? COLOR_STYLES[primary.color].markActive : ''
+        className={`cursor-pointer transition-all hover:opacity-85 ${
+          primary.isAi ? AI_ANNOTATION_STYLE.mark : COLOR_STYLES[primary.color].mark
         } ${
-          covering.length > 1 && !isFocused
+          isFocused
+            ? primary.isAi
+              ? AI_ANNOTATION_STYLE.markActive
+              : COLOR_STYLES[primary.color].markActive
+            : ''
+        } ${
+          covering.length > 1 && !isFocused && !primary.isAi
             ? 'underline decoration-dotted decoration-slate-500/70 underline-offset-4'
             : ''
         }`}
@@ -416,7 +457,7 @@ function renderHighlightedString(
 
 function renderTextWithEntitiesAndHighlights(
   text: string,
-  highlights: { quote: string; color: HighlightColor; id: string }[],
+  highlights: { quote: string; color: HighlightColor; id: string; isAi?: boolean }[],
   entityMarks: UserEntityMark[],
   focusedAnnId: string | null,
   onClickHighlight: (id: string) => void,
@@ -573,6 +614,7 @@ interface LeaderLineCoords {
   x2: number;
   y2: number;
   color: HighlightColor;
+  strokeHex?: string;
 }
 
 export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
@@ -1027,6 +1069,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           x2,
           y2,
           color: ann.color,
+          strokeHex: getAnnotationVisualStyle(ann).stroke,
         });
         return;
       }
@@ -1041,6 +1084,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           x2,
           y2,
           color: ann.color,
+          strokeHex: getAnnotationVisualStyle(ann).stroke,
         });
         return;
       }
@@ -1287,8 +1331,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-30"
             >
               {(() => {
-                const { x1, y1, railY, gutterX, isMidLine, x2, y2, color } = leaderLine;
-                const strokeHex = COLOR_STYLES[color]?.stroke || '#2563EB';
+                const { x1, y1, railY, gutterX, isMidLine, x2, y2, color, strokeHex: customStroke } =
+                  leaderLine;
+                const strokeHex = customStroke || COLOR_STYLES[color]?.stroke || '#2563EB';
                 const isSideBySide = x2 > gutterX + 16;
 
                 let d = '';
@@ -1623,6 +1668,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               id: a.id,
               quote: a.quote,
               color: a.color,
+              isAi: Boolean(getAiAnnotationKind(a)),
             }));
 
             const inlineCommentIds = (p.segments || [])
@@ -1958,7 +2004,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       ))}
 
                       {paraAnnotations.map((ann) => {
-                        const style = COLOR_STYLES[ann.color] || COLOR_STYLES.amber;
+                        const style = getAnnotationVisualStyle(ann);
+                        const displayTags = style.isAi
+                          ? ann.tags.filter((t) => t !== 'AI释义' && t !== 'AI札记')
+                          : ann.tags;
                         const isFocused = focusedAnnId === ann.id;
                         const isJumpMatch = isFocused && focusedAnnotationId === ann.id;
                         const isDimmed = Boolean(focusedAnnId && !isFocused);
@@ -1981,7 +2030,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                             title="单击显示定位引导线，双击查看批注详情"
                             className={`rounded-xl border px-3.5 py-2.5 cursor-pointer transition-all ${style.card} ${
                               isFocused
-                                ? 'ring-2 ring-blue-500/90 shadow-md'
+                                ? style.focusRing
                                 : isDimmed
                                   ? 'opacity-65 hover:opacity-100 hover:shadow-sm'
                                   : 'hover:shadow-sm'
@@ -1989,16 +2038,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
-                                <span className={`w-2 h-2 rounded-full ${style.dot}`} />
-                                <span className={style.badge}>批注笔记</span>
+                                {style.isAi ? (
+                                  <Sparkles className="w-3 h-3 text-violet-600 dark:text-violet-400 shrink-0" />
+                                ) : (
+                                  <span className={`w-2 h-2 rounded-full ${style.dot}`} />
+                                )}
+                                <span className={style.badge}>{style.title}</span>
                                 {isJumpMatch && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-medium">
                                     回溯定位
                                   </span>
                                 )}
-                                {ann.tags.length > 0 && (
+                                {displayTags.length > 0 && (
                                   <span className="text-slate-400 font-normal">
-                                    · {ann.tags.join(' · ')}
+                                    · {displayTags.join(' · ')}
                                   </span>
                                 )}
                               </div>
@@ -2485,46 +2538,49 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
           >
-            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span
-                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                    COLOR_STYLES[viewedAnnotation.color].dot
-                  }`}
-                />
-                <span
-                  className={`text-sm font-semibold ${
-                    COLOR_STYLES[viewedAnnotation.color].badge
-                  }`}
-                >
-                  批注详情
-                </span>
-                {viewedAnnotation.tags.length > 0 && (
-                  <span className="text-xs text-slate-400 truncate">
-                    · {viewedAnnotation.tags.join(' · ')}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setViewedAnnotation(null)}
-                title="关闭"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            {(() => {
+              const modalStyle = getAnnotationVisualStyle(viewedAnnotation);
+              const modalTags = modalStyle.isAi
+                ? viewedAnnotation.tags.filter((t) => t !== 'AI释义' && t !== 'AI札记')
+                : viewedAnnotation.tags;
+              return (
+                <>
+                  <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      {modalStyle.isAi ? (
+                        <Sparkles className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                      ) : (
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${modalStyle.dot}`}
+                        />
+                      )}
+                      <span className={`text-sm font-semibold ${modalStyle.badge}`}>
+                        {modalStyle.isAi ? `${modalStyle.title}详情` : '批注详情'}
+                      </span>
+                      {modalTags.length > 0 && (
+                        <span className="text-xs text-slate-400 truncate">
+                          · {modalTags.join(' · ')}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewedAnnotation(null)}
+                      title="关闭"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
 
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-              {viewedAnnotation.quote && (
-                <div
-                  className={`border-l-2 pl-3.5 py-2 rounded-r-xl bg-slate-50 dark:bg-slate-800/60 font-classical text-[13.5px] text-slate-700 dark:text-slate-200 leading-relaxed ${
-                    COLOR_STYLES[viewedAnnotation.color].quoteBorder
-                  }`}
-                >
-                  “{viewedAnnotation.quote}”
-                </div>
-              )}
+                  <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+                    {viewedAnnotation.quote && (
+                      <div
+                        className={`border-l-2 pl-3.5 py-2 rounded-r-xl bg-slate-50 dark:bg-slate-800/60 font-classical text-[13.5px] text-slate-700 dark:text-slate-200 leading-relaxed ${modalStyle.quoteBorder}`}
+                      >
+                        “{viewedAnnotation.quote}”
+                      </div>
+                    )}
 
               {viewedAnnotation.note ? (
                 <div className="font-sans">
@@ -2604,6 +2660,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 关闭
               </button>
             </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
