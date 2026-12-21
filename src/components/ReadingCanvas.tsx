@@ -209,7 +209,7 @@ const AI_ANNOTATION_STYLE = {
   badge: 'text-violet-700 dark:text-violet-300',
   stroke: '#7C3AED',
   quoteBorder: 'border-violet-300 dark:border-violet-700',
-  focusRing: 'ring-2 ring-violet-500/90 shadow-xl',
+  focusRing: 'ring-[1.5px] ring-violet-500/80 shadow-lg',
 };
 
 function getAnnotationVisualStyle(ann: AnnotationItem) {
@@ -225,7 +225,7 @@ function getAnnotationVisualStyle(ann: AnnotationItem) {
   const base = COLOR_STYLES[ann.color] || COLOR_STYLES.amber;
   return {
     ...base,
-    focusRing: 'ring-2 ring-blue-500/90 shadow-xl',
+    focusRing: 'ring-[1.5px] ring-blue-500/80 shadow-lg',
     isAi: false,
     aiKind: null as null,
     title: '批注笔记',
@@ -640,9 +640,9 @@ function buildOrthogonalLeaderPath(
   }
 
   const dir = dy > 0 ? 1 : -1;
-  const cx = Math.round(Math.max(x1 + 2, Math.min(x2 - 2, channelX)));
+  const cx = Math.round(Math.max(x1 + 4, Math.min(x2 - 4, channelX)));
   const maxR = Math.min(
-    7,
+    10,
     Math.abs(dy) / 2,
     Math.max(0, cx - x1),
     Math.max(0, x2 - cx)
@@ -662,6 +662,108 @@ function buildOrthogonalLeaderPath(
     `L ${x2} ${y2}`,
   ].join(' ');
 }
+
+interface StackedCardEntry {
+  key: string;
+  isFocused: boolean;
+  node: React.ReactNode;
+}
+
+const FANNED_PEEK_STEP = 38;
+
+/**
+ * Fanned index-card stack scoped to a SINGLE paragraph row.
+ * Cards overlap neatly with peeking header strips while pushing the row height just enough
+ * so the left paragraph spacing expands proportionally and echoes its own annotations.
+ */
+const ParagraphCardStack: React.FC<{
+  items: StackedCardEntry[];
+  peekStep?: number;
+}> = ({ items, peekStep = FANNED_PEEK_STEP }) => {
+  const stackRef = useRef<HTMLDivElement>(null);
+  const [minHeight, setMinHeight] = useState<number>(() =>
+    items.length <= 1 ? 0 : (items.length - 1) * peekStep + 132
+  );
+
+  const itemsKey = items.map((i) => i.key).join('|');
+
+  useEffect(() => {
+    if (items.length <= 1) {
+      setMinHeight(0);
+      return;
+    }
+
+    const el = stackRef.current;
+    if (!el) return;
+
+    const slots = Array.from(el.querySelectorAll('[data-stack-slot]')) as HTMLElement[];
+    const measure = () => {
+      let maxBottom = 0;
+      slots.forEach((slot) => {
+        const idx = Number(slot.dataset.stackSlot || 0);
+        const h = slot.getBoundingClientRect().height;
+        if (h > 0) {
+          maxBottom = Math.max(maxBottom, idx * peekStep + h);
+        }
+      });
+      if (maxBottom > 0) {
+        const nextH = Math.ceil(maxBottom + 4);
+        setMinHeight((prev) => (Math.abs(prev - nextH) > 1 ? nextH : prev));
+      }
+    };
+
+    const rafId = requestAnimationFrame(measure);
+    const tId = window.setTimeout(measure, 120);
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    slots.forEach((slot) => ro.observe(slot));
+    window.addEventListener('resize', measure);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(tId);
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [items.length, itemsKey, peekStep]);
+
+  if (items.length === 0) return null;
+  if (items.length === 1) {
+    return <div className="space-y-2">{items[0].node}</div>;
+  }
+
+  return (
+    <>
+      {/* Desktop: fanned overlapping stack whose measured minHeight naturally expands this paragraph row */}
+      <div
+        ref={stackRef}
+        style={{ minHeight }}
+        className="hidden lg:block relative w-full"
+      >
+        {items.map((item, idx) => (
+          <div
+            key={item.key}
+            data-stack-slot={idx}
+            style={{
+              top: idx * peekStep,
+              zIndex: item.isFocused ? 40 : 10 + Math.min(idx, 18),
+            }}
+            className="absolute left-0 right-0 transition-[box-shadow] duration-150"
+          >
+            {item.node}
+          </div>
+        ))}
+      </div>
+
+      {/* Mobile: clean normal vertical stack below paragraph */}
+      <div className="lg:hidden space-y-2">
+        {items.map((item) => (
+          <React.Fragment key={item.key}>{item.node}</React.Fragment>
+        ))}
+      </div>
+    </>
+  );
+};
 
 export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   book,
@@ -696,12 +798,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
-  const marginaliaLaneRef = useRef<HTMLDivElement>(null);
-  const [marginaliaLayout, setMarginaliaLayout] = useState<{
-    tops: Record<string, number>;
-    order: Record<string, number>;
-    minHeight: number;
-  }>({ tops: {}, order: {}, minHeight: 0 });
 
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
   const [expandedScholarNotes, setExpandedScholarNotes] = useState<Record<string, boolean>>({});
@@ -1058,229 +1154,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     prefs.showTranslation,
   ]);
 
-  const useFloatingMarginalia =
-    chapterHasSideColumn && !(chapterHasTranslations && prefs.showTranslation);
-
-  const floatingMarginaliaItems = useMemo(() => {
-    if (!useFloatingMarginalia) return [];
-    const items: (
-      | {
-          key: string;
-          kind: 'scholar';
-          paragraphId: string;
-          paraOrder: number;
-          note: NonNullable<ParagraphData['scholarNotes']>[number];
-        }
-      | {
-          key: string;
-          kind: 'annotation';
-          paragraphId: string;
-          paraOrder: number;
-          ann: AnnotationItem;
-        }
-    )[] = [];
-
-    chapter.paragraphs.forEach((p, pIdx) => {
-      const visibleScholar = (p.scholarNotes || []).filter(
-        (sn) => expandedScholarNotes[sn.id] || prefs.showInlineNotes
-      );
-      for (const sn of visibleScholar) {
-        items.push({
-          key: `sn-${sn.id}`,
-          kind: 'scholar',
-          paragraphId: p.id,
-          paraOrder: pIdx,
-          note: sn,
-        });
-      }
-      const paraAnns = annotationsByPara[p.id] || [];
-      for (const ann of paraAnns) {
-        items.push({
-          key: `ann-${ann.id}`,
-          kind: 'annotation',
-          paragraphId: p.id,
-          paraOrder: pIdx,
-          ann,
-        });
-      }
-    });
-
-    return items;
-  }, [
-    useFloatingMarginalia,
-    chapter.paragraphs,
-    expandedScholarNotes,
-    prefs.showInlineNotes,
-    annotationsByPara,
-  ]);
-
-  useEffect(() => {
-    if (!useFloatingMarginalia || floatingMarginaliaItems.length === 0) {
-      setMarginaliaLayout((prev) =>
-        Object.keys(prev.tops).length === 0 && prev.minHeight === 0
-          ? prev
-          : { tops: {}, order: {}, minHeight: 0 }
-      );
-      return;
-    }
-
-    const computeMarginaliaPositions = () => {
-      const lane = marginaliaLaneRef.current;
-      const wrapper = contentWrapperRef.current;
-      if (!lane || !wrapper) return;
-      const laneRect = lane.getBoundingClientRect();
-      if (laneRect.width < 10) return;
-
-      const measured = floatingMarginaliaItems.map((item, idx) => {
-        const cardEl = lane.querySelector(
-          `[data-marginalia-key="${item.key}"]`
-        ) as HTMLElement | null;
-        const height = cardEl ? cardEl.getBoundingClientRect().height : 84;
-
-        let idealY: number | null = null;
-        if (item.kind === 'annotation') {
-          const markEls = Array.from(
-            wrapper.querySelectorAll(`[data-ann-marks~="${item.ann.id}"]`)
-          ) as HTMLElement[];
-          for (const el of markEls) {
-            const rects = Array.from(el.getClientRects()).filter(
-              (r) => r.width > 0.5 && r.height > 0.5
-            );
-            if (rects.length > 0) {
-              // Align card anchor point exactly with the inter-line gap right below the highlighted phrase
-              const railY = rects[0].bottom + 3;
-              idealY = railY - laneRect.top - MARGINALIA_CARD_ANCHOR_Y;
-              break;
-            }
-          }
-        }
-        if (idealY === null) {
-          const paraEl = wrapper.querySelector(
-            `[data-para-source="${item.paragraphId}"]`
-          ) as HTMLElement | null;
-          if (paraEl) {
-            idealY = paraEl.getBoundingClientRect().top - laneRect.top;
-          } else {
-            idealY = 0;
-          }
-        }
-
-        const isFocusedItem =
-          item.kind === 'annotation' && focusedAnnId === item.ann.id;
-
-        return {
-          key: item.key,
-          paragraphId: item.paragraphId,
-          idealY: Math.round(Math.max(0, idealY)),
-          height: Math.max(40, height),
-          order: idx,
-          isFocusedItem,
-        };
-      });
-
-      measured.sort((a, b) => a.idealY - b.idealY || a.order - b.order);
-
-      // Group cards that share the same vertical anchor line / paragraph so one paragraph's stack
-      // stays tight and NEVER pushes subsequent paragraphs' annotations out of sync with their prose.
-      const groups: (typeof measured)[] = [];
-      for (const m of measured) {
-        const lastGroup = groups[groups.length - 1];
-        if (
-          lastGroup &&
-          ((lastGroup[0].paragraphId === m.paragraphId &&
-            Math.abs(m.idealY - lastGroup[0].idealY) < 28) ||
-            Math.abs(m.idealY - lastGroup[0].idealY) < 18)
-        ) {
-          lastGroup.push(m);
-        } else {
-          groups.push([m]);
-        }
-      }
-
-      const DEFAULT_PEEK_STEP = 34;
-      const MIN_PEEK_STEP = 14;
-      const NEXT_GROUP_CLEARANCE = 28;
-      const tops: Record<string, number> = {};
-      const order: Record<string, number> = {};
-      let maxBottom = 0;
-      let flatOrder = 0;
-
-      groups.forEach((group, gIdx) => {
-        const baseY = group[0].idealY;
-        const nextGroup = groups[gIdx + 1];
-        const count = group.length;
-
-        let step = DEFAULT_PEEK_STEP;
-        if (count > 1 && nextGroup) {
-          const available = Math.max(
-            0,
-            nextGroup[0].idealY - baseY - NEXT_GROUP_CLEARANCE
-          );
-          step = Math.min(
-            DEFAULT_PEEK_STEP,
-            Math.max(MIN_PEEK_STEP, Math.floor(available / (count - 1)))
-          );
-        }
-
-        group.forEach((m, i) => {
-          // Focused card always snaps directly to its exact source line so prose & note stay 1:1 synced
-          const y = m.isFocusedItem ? m.idealY : Math.round(baseY + i * step);
-          tops[m.key] = y;
-          order[m.key] = flatOrder++;
-          maxBottom = Math.max(maxBottom, y + m.height + 12);
-        });
-      });
-
-      const nextMinHeight = Math.max(0, Math.ceil(maxBottom));
-
-      setMarginaliaLayout((prev) => {
-        if (Math.abs(prev.minHeight - nextMinHeight) > 1) {
-          return { tops, order, minHeight: nextMinHeight };
-        }
-        const prevKeys = Object.keys(prev.tops);
-        const nextKeys = Object.keys(tops);
-        if (prevKeys.length !== nextKeys.length) {
-          return { tops, order, minHeight: nextMinHeight };
-        }
-        for (const k of nextKeys) {
-          if (
-            prev.tops[k] === undefined ||
-            Math.abs(prev.tops[k] - tops[k]) > 1 ||
-            prev.order[k] !== order[k]
-          ) {
-            return { tops, order, minHeight: nextMinHeight };
-          }
-        }
-        return prev;
-      });
-    };
-
-    const rafId = requestAnimationFrame(computeMarginaliaPositions);
-    const tId = window.setTimeout(computeMarginaliaPositions, 120);
-    const wrapper = contentWrapperRef.current;
-    const ro = wrapper ? new ResizeObserver(computeMarginaliaPositions) : null;
-    if (wrapper && ro) ro.observe(wrapper);
-    window.addEventListener('resize', computeMarginaliaPositions);
-
-    return () => {
-      cancelAnimationFrame(rafId);
-      window.clearTimeout(tId);
-      ro?.disconnect();
-      window.removeEventListener('resize', computeMarginaliaPositions);
-    };
-  }, [
-    useFloatingMarginalia,
-    floatingMarginaliaItems,
-    focusedAnnId,
-    chapter.id,
-    prefs.fontSize,
-    prefs.showInlineNotes,
-    tocOpen,
-    assistantOpen,
-    expandedComments,
-    expandedScholarNotes,
-  ]);
-
   // Compute SVG connector coordinates relative to contentWrapperRef (scroll-proof & exact to quote)
   useEffect(() => {
     if (!focusedAnnId) {
@@ -1315,11 +1188,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       const paraSourceEl = wrapper.querySelector(
         `[data-para-source="${ann.paragraphId}"]`
       ) as HTMLElement | null;
+      const paraSideEl = wrapper.querySelector(
+        `[data-para-side="${ann.paragraphId}"]`
+      ) as HTMLElement | null;
 
       const wRect = wrapper.getBoundingClientRect();
       const paraRect = paraSourceEl?.getBoundingClientRect();
+      const sideRect = paraSideEl?.getBoundingClientRect();
       const cardRect = cardEl.getBoundingClientRect();
-      const laneRect = marginaliaLaneRef.current?.getBoundingClientRect();
 
       const x2 = Math.round(cardRect.left - wRect.left);
       const y2 = Math.round(
@@ -1328,8 +1204,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       const isSideBySide = cardRect.left >= (paraRect ? paraRect.right - 8 : wRect.left + wRect.width * 0.45);
       // Route vertical bends strictly along the empty column divider line (never over body text)
       const channelX = Math.round(
-        laneRect && laneRect.width > 10
-          ? laneRect.left - wRect.left
+        sideRect && sideRect.width > 10 && isSideBySide
+          ? sideRect.left - wRect.left
           : paraRect
             ? (paraRect.right - wRect.left + x2) / 2
             : x2 - 20
@@ -1344,10 +1220,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       }
 
       if (allRects.length > 0) {
-        // Use the first rect (where the quote begins & the card aligns) so line runs horizontally in the gap
+        // Anchor cleanly at bottom-right edge of the highlight frame so adjacent text stays unobstructed
         const firstRect = allRects[0];
-        const railY = Math.round(firstRect.bottom + 3 - wRect.top);
-        const x1 = Math.round(firstRect.right - wRect.left);
+        const railY = Math.round(firstRect.bottom + 2 - wRect.top);
+        const x1 = Math.round(firstRect.right - 2 - wRect.left);
 
         setLeaderLine({
           x1,
@@ -1404,7 +1280,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     assistantOpen,
     expandedComments,
     expandedScholarNotes,
-    marginaliaLayout,
   ]);
 
   const renderAnnotationCard = (
@@ -1437,16 +1312,21 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           setViewedAnnotation(ann);
         }}
         title="单击显示定位引导线，双击查看批注详情"
-        className={`rounded-xl border ${
+        className={`group/card rounded-xl border ${
           compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
-        } cursor-pointer transition-all duration-150 ${style.card} ${
+        } cursor-pointer transition-[border-color,box-shadow] duration-150 ${style.card} ${
           isFocused
             ? style.focusRing
             : isDimmed
-              ? 'opacity-25 hover:opacity-90 shadow-xs'
-              : 'shadow-[0_-2px_10px_rgba(15,23,42,0.06)] hover:shadow-md'
+              ? 'border-slate-200/80 dark:border-slate-800/80 shadow-none hover:shadow-md'
+              : 'shadow-[0_-2px_8px_rgba(15,23,42,0.05)] hover:shadow-md'
         }`}
       >
+        <div
+          className={`transition-opacity duration-150 ${
+            isDimmed ? 'opacity-35 group-hover/card:opacity-95' : 'opacity-100'
+          }`}
+        >
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
             {style.isAi ? (
@@ -1548,6 +1428,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             )}
           </div>
         )}
+        </div>
       </div>
     );
   };
@@ -1760,7 +1641,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         className="flex-1 overflow-y-auto relative"
       >
         <div ref={contentWrapperRef} className="relative px-6 lg:px-12 py-8">
-          {/* Interactive Orthogonal Leader Line SVG Overlay (routes in inter-line gap & empty gutter) */}
+          {/* Editorial Hairline Leader Line SVG Overlay */}
           {leaderLine && (
             <svg
               aria-hidden="true"
@@ -1793,14 +1674,32 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       d={d}
                       fill="none"
                       stroke={strokeHex}
-                      strokeOpacity={0.9}
-                      strokeWidth={1.5}
-                      strokeDasharray="4 3"
+                      strokeOpacity={0.68}
+                      strokeWidth={1.25}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
-                    <circle cx={x1} cy={railY} r={2.5} fill={strokeHex} />
-                    <circle cx={x2} cy={y2} r={3} fill={strokeHex} />
+                    <circle
+                      cx={x1}
+                      cy={railY}
+                      r={2.5}
+                      fill={prefs.paperTheme === 'paper' ? '#FAF6EE' : undefined}
+                      className={
+                        prefs.paperTheme === 'paper'
+                          ? ''
+                          : 'fill-white dark:fill-slate-900'
+                      }
+                      stroke={strokeHex}
+                      strokeWidth={1.25}
+                      strokeOpacity={0.9}
+                    />
+                    <circle
+                      cx={x2}
+                      cy={y2}
+                      r={2}
+                      fill={strokeHex}
+                      fillOpacity={0.9}
+                    />
                   </g>
                 );
               })()}
@@ -2077,19 +1976,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           </div>
         )}
 
-        {/* Unified Paragraphs List — independent floating right marginalia column keeps left reading prose compact */}
-        <div
-          className={
-            useFloatingMarginalia
-              ? 'grid grid-cols-1 lg:grid-cols-12 items-start'
-              : ''
-          }
-        >
-        <div
-          className={`${
-            useFloatingMarginalia ? 'lg:col-span-7 lg:pr-7 space-y-2' : chapterHasTranslations && prefs.showTranslation ? 'space-y-3' : 'space-y-2'
-          }`}
-        >
+        {/* Unified Paragraph-Paired Rows — each paragraph dynamically grows to match its fanned annotation stack */}
+        <div className={chapterHasTranslations && prefs.showTranslation ? 'space-y-3' : 'space-y-2.5'}>
           {chapter.paragraphs.map((p, pIdx) => {
             const isHeadingPara = isChapterHeadingParagraph(p, pIdx, chapter, isContentsView);
             const paraAnnotations = annotationsByPara[p.id] || [];
@@ -2119,20 +2007,49 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             const meaningfulTranslation = isMeaningfulTranslation(p.translation) ? p.translation : '';
             const showDualColumn = prefs.showTranslation && Boolean(meaningfulTranslation);
 
-            const hasSideItems =
-              showDualColumn ||
-              paraAnnotations.length > 0 ||
-              visibleScholarNotes.length > 0;
+            const hasSideNotes = paraAnnotations.length > 0 || visibleScholarNotes.length > 0;
+            const hasSideItems = showDualColumn || hasSideNotes;
 
             const isTracedParagraph = Boolean(
               focusedEntityTarget && focusedParagraphId === p.id
             );
 
+            const stackedSideEntries: StackedCardEntry[] = [
+              ...visibleScholarNotes.map((sn) => ({
+                key: `sn-${sn.id}`,
+                isFocused: false,
+                node: (
+                  <div className="group/card rounded-xl border border-slate-200/90 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-900 p-2.5 shadow-[0_-2px_8px_rgba(15,23,42,0.04)] transition-shadow">
+                    <div
+                      className={`space-y-1 transition-opacity duration-150 ${
+                        focusedAnnId ? 'opacity-35 group-hover/card:opacity-95' : 'opacity-100'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {sn.source} · {sn.title}
+                        </span>
+                        <span>{sn.author}</span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {sn.content}
+                      </p>
+                    </div>
+                  </div>
+                ),
+              })),
+              ...paraAnnotations.map((ann) => ({
+                key: `ann-${ann.id}`,
+                isFocused: focusedAnnId === ann.id,
+                node: renderAnnotationCard(ann, p.id, true),
+              })),
+            ];
+
             return (
               <article
                 key={p.id}
                 id={`para-${p.id}`}
-                className="group relative py-1.5 transition-colors"
+                className={`group relative ${hasSideNotes ? 'pt-1.5 pb-3' : 'py-1.5'} transition-colors`}
               >
                 {/* Floating Hover Micro-Toolbar (zero vertical layout space, keeps all paragraphs uniform) */}
                 <div
@@ -2263,10 +2180,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   </button>
                 </div>
 
-                {/* Uniform Grid Across Entire Chapter */}
+                {/* Uniform Grid Across Entire Chapter — each paragraph and its own notes stay paired */}
                 <div
                   className={`grid items-stretch ${
-                    chapterHasSideColumn && !useFloatingMarginalia
+                    chapterHasSideColumn
                       ? 'grid-cols-1 lg:grid-cols-12'
                       : 'grid-cols-1 max-w-3xl'
                   }`}
@@ -2276,9 +2193,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                     data-para-source={p.id}
                     onMouseUp={() => handleMouseUp(p.id)}
                     className={`font-classical text-slate-900 dark:text-slate-100 select-text ${fontSizeClass} ${
-                      chapterHasSideColumn && !useFloatingMarginalia
-                        ? 'lg:col-span-7 lg:pr-7'
-                        : ''
+                      chapterHasSideColumn ? 'lg:col-span-7 lg:pr-7' : ''
                     }`}
                   >
                     {p.originalText && (
@@ -2405,9 +2320,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                     )}
                   </div>
 
-                  {/* RIGHT ZONE: Dual-column paired mode OR mobile fallback under paragraph */}
-                  {chapterHasSideColumn && !useFloatingMarginalia && (
+                  {/* RIGHT ZONE: Paired translation & fanned annotation stack for THIS paragraph */}
+                  {chapterHasSideColumn && (
                     <div
+                      data-para-side={p.id}
                       className={`lg:col-span-5 lg:pl-7 lg:border-l lg:border-slate-200/70 dark:lg:border-slate-800/80 font-sans ${
                         hasSideItems ? 'mt-2.5 lg:mt-0 space-y-2' : ''
                       }`}
@@ -2421,49 +2337,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                         </div>
                       )}
 
-                      {visibleScholarNotes.map((sn) => (
-                        <div
-                          key={sn.id}
-                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-1"
-                        >
-                          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="font-semibold text-slate-700 dark:text-slate-200">
-                              {sn.source} · {sn.title}
-                            </span>
-                            <span>{sn.author}</span>
-                          </div>
-                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                            {sn.content}
-                          </p>
-                        </div>
-                      ))}
-
-                      {paraAnnotations.map((ann) =>
-                        renderAnnotationCard(ann, p.id, true)
-                      )}
-                    </div>
-                  )}
-
-                  {useFloatingMarginalia && (paraAnnotations.length > 0 || visibleScholarNotes.length > 0) && (
-                    <div className="mt-2 space-y-2 font-sans lg:hidden">
-                      {visibleScholarNotes.map((sn) => (
-                        <div
-                          key={sn.id}
-                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-1"
-                        >
-                          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="font-semibold text-slate-700 dark:text-slate-200">
-                              {sn.source} · {sn.title}
-                            </span>
-                            <span>{sn.author}</span>
-                          </div>
-                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                            {sn.content}
-                          </p>
-                        </div>
-                      ))}
-                      {paraAnnotations.map((ann) =>
-                        renderAnnotationCard(ann, p.id, true)
+                      {stackedSideEntries.length > 0 && (
+                        <ParagraphCardStack items={stackedSideEntries} />
                       )}
                     </div>
                   )}
@@ -2471,54 +2346,6 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               </article>
             );
           })}
-        </div>
-
-        {/* Independent Floating Right Marginalia Lane (desktop) — collision-resolved downward only, never pushes left body text */}
-        {useFloatingMarginalia && (
-          <div
-            ref={marginaliaLaneRef}
-            style={{ minHeight: marginaliaLayout.minHeight }}
-            className="hidden lg:block lg:col-span-5 self-stretch lg:pl-7 lg:border-l lg:border-slate-200/70 dark:lg:border-slate-800/80 relative font-sans"
-          >
-            {floatingMarginaliaItems.map((item, idx) => {
-              const top = marginaliaLayout.tops[item.key] ?? 0;
-              const stackOrder = marginaliaLayout.order[item.key] ?? idx;
-              const isItemFocused =
-                item.kind === 'annotation' && focusedAnnId === item.ann.id;
-              const zIndex = isItemFocused ? 40 : 10 + Math.min(stackOrder, 18);
-              return (
-                <div
-                  key={item.key}
-                  data-marginalia-key={item.key}
-                  style={{ top, zIndex }}
-                  className="absolute left-7 right-0 transition-[top,opacity] duration-150 ease-out"
-                >
-                  {item.kind === 'scholar' ? (
-                    <div
-                      className={`rounded-xl border border-slate-200/90 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-900 p-2.5 space-y-1 transition-opacity duration-150 ${
-                        focusedAnnId
-                          ? 'opacity-25 hover:opacity-90'
-                          : 'shadow-[0_-2px_10px_rgba(15,23,42,0.05)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                        <span className="font-semibold text-slate-700 dark:text-slate-200">
-                          {item.note.source} · {item.note.title}
-                        </span>
-                        <span>{item.note.author}</span>
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                        {item.note.content}
-                      </p>
-                    </div>
-                  ) : (
-                    renderAnnotationCard(item.ann, item.paragraphId, true)
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
         </div>
         </>
         )}
