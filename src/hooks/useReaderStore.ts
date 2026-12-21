@@ -631,7 +631,7 @@ export function useReaderStore() {
           updatedAtMs: now,
         };
         setAnnotations((prev) => [item, ...prev]);
-        return;
+        return id;
       }
 
       const path = `annotations/${id}`;
@@ -648,8 +648,10 @@ export function useReaderStore() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        return id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
+        return undefined;
       }
     },
     [user]

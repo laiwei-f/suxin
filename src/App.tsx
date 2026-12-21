@@ -50,6 +50,13 @@ function ReaderWorkspace() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiAnchor, setAiAnchor] = useState<{
+    bookId: string;
+    chapterId: string;
+    paragraphId: string;
+    quote: string;
+    tag: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!inDesktop) return;
@@ -160,6 +167,7 @@ function ReaderWorkspace() {
       aiAbortRef.current = controller;
 
       const mode = modeOverride ?? aiMode;
+      setAiAnchor(null);
       setAssistantOpen(true);
       setAiLoading(true);
       setAiError(null);
@@ -208,7 +216,8 @@ function ReaderWorkspace() {
     async (
       passageText: string,
       focus: 'deep' | 'dilemma' | 'glossary' | 'define' = 'deep',
-      contextParagraph?: string
+      contextParagraph?: string,
+      anchor?: { paragraphId: string; quote: string }
     ) => {
       if (!currentBook || !currentChapter) return;
       if (aiAbortRef.current) {
@@ -216,6 +225,18 @@ function ReaderWorkspace() {
       }
       const controller = new AbortController();
       aiAbortRef.current = controller;
+
+      if (anchor?.paragraphId) {
+        setAiAnchor({
+          bookId: currentBook.id,
+          chapterId: currentChapter.id,
+          paragraphId: anchor.paragraphId,
+          quote: (anchor.quote || passageText).trim(),
+          tag: focus === 'define' ? 'AI释义' : 'AI札记',
+        });
+      } else {
+        setAiAnchor(null);
+      }
 
       setAssistantOpen(true);
       setAiLoading(true);
@@ -289,19 +310,33 @@ function ReaderWorkspace() {
   const handleSaveAnswerAsNote = useCallback(
     async (question: string, answer: string) => {
       if (!currentBook || !currentChapter) return;
-      const firstPara = currentChapter.paragraphs[0];
-      if (!firstPara) return;
-      await store.addAnnotation({
+      const matchedAnchor =
+        aiAnchor &&
+        aiAnchor.bookId === currentBook.id &&
+        aiAnchor.chapterId === currentChapter.id &&
+        currentChapter.paragraphs.some((p) => p.id === aiAnchor.paragraphId)
+          ? aiAnchor
+          : null;
+      const fallbackPara = currentChapter.paragraphs[0];
+      const targetParaId = matchedAnchor?.paragraphId || fallbackPara?.id;
+      if (!targetParaId) return;
+
+      const createdId = await store.addAnnotation({
         bookId: currentBook.id,
         chapterId: currentChapter.id,
-        paragraphId: firstPara.id,
-        quote: question.slice(0, 120),
+        paragraphId: targetParaId,
+        quote: (matchedAnchor?.quote || question).slice(0, 1000),
         note: answer.slice(0, 3900),
         color: 'blue',
-        tags: ['AI札记'],
+        tags: [matchedAnchor?.tag || 'AI札记'],
       });
+
+      if (createdId) {
+        setFocusedParagraphId(targetParaId);
+        setFocusedAnnotationId(createdId);
+      }
     },
-    [currentBook, currentChapter, store]
+    [aiAnchor, currentBook, currentChapter, store]
   );
 
   const handleExportChapterMarkdown = useCallback(() => {

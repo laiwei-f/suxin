@@ -67,7 +67,7 @@ interface ReadingCanvasProps {
     note: string;
     color: HighlightColor;
     tags: string[];
-  }) => Promise<void>;
+  }) => Promise<string | void | undefined>;
   onUpdateAnnotation: (
     id: string,
     patch: { quote: string; note: string; color: HighlightColor; tags: string[] }
@@ -129,7 +129,8 @@ interface ReadingCanvasProps {
   onAskAiForPassage: (
     text: string,
     focus?: 'deep' | 'dilemma' | 'glossary' | 'define',
-    contextParagraph?: string
+    contextParagraph?: string,
+    anchor?: { paragraphId: string; quote: string }
   ) => void;
   onExportChapterMarkdown: () => void;
   onOpenMindMap: () => void;
@@ -1390,7 +1391,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 const ctxPara =
                   chapter.paragraphs.find((p) => p.id === selectionPopover.paragraphId)
                     ?.originalText || '';
-                onAskAiForPassage(selectionPopover.text, 'define', ctxPara);
+                onAskAiForPassage(selectionPopover.text, 'define', ctxPara, {
+                  paragraphId: selectionPopover.paragraphId,
+                  quote: selectionPopover.text,
+                });
                 setSelectionPopover(null);
               }}
               className="px-2 py-1 rounded-xl hover:bg-white/15 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
@@ -1743,7 +1747,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => onAskAiForPassage(p.originalText || chapter.chapterTitle, 'deep')}
+                    onClick={() =>
+                      onAskAiForPassage(p.originalText || chapter.chapterTitle, 'deep', undefined, {
+                        paragraphId: p.id,
+                        quote: (p.originalText || chapter.chapterTitle).slice(0, 120),
+                      })
+                    }
                     className="h-6 px-2 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-slate-100/80 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors"
                   >
                     <Sparkles className="w-3 h-3 text-[#2563EB]" />
@@ -2309,12 +2318,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      const targetParaId =
+                        viewedEntity.source === 'user'
+                          ? viewedEntity.mark.paragraphId
+                          : chapter.paragraphs.find((para) =>
+                              (para.originalText || '').includes(name)
+                            )?.id;
                       setViewedEntity(null);
                       onAskAiForPassage(
                         isPlace
                           ? `请结合《${book.title}·${chapter.chapterTitle}》背景，考证地点「${name}」的设定/地望与相关剧情或沿革。`
                           : `请结合《${book.title}·${chapter.chapterTitle}》背景，深度介绍「${name}」的生平设定、人物关系与作用。`,
-                        'glossary'
+                        'glossary',
+                        undefined,
+                        targetParaId ? { paragraphId: targetParaId, quote: name } : undefined
                       );
                     }}
                     className={`px-3 py-1.5 rounded-lg text-white text-xs font-medium flex items-center gap-1 transition-colors ${
