@@ -163,7 +163,7 @@ const COLOR_STYLES: Record<
     label: '琥珀黄',
     mark: 'bg-amber-200/65 dark:bg-amber-700/45 text-slate-900 dark:text-amber-100 rounded px-0.5',
     markActive: 'ring-2 ring-amber-500/80 bg-amber-200/90 dark:bg-amber-600/60',
-    card: 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/85 dark:border-amber-900/60',
+    card: 'bg-[#FFFBEB] dark:bg-[#241E11] border-amber-200/90 dark:border-amber-800/70',
     dot: 'bg-amber-400',
     badge: 'text-amber-700 dark:text-amber-300',
     stroke: '#D97706',
@@ -173,7 +173,7 @@ const COLOR_STYLES: Record<
     label: '晴空蓝',
     mark: 'bg-blue-200/60 dark:bg-blue-700/45 text-slate-900 dark:text-blue-100 rounded px-0.5',
     markActive: 'ring-2 ring-blue-500/85 bg-blue-200/90 dark:bg-blue-600/60',
-    card: 'bg-[#F4F8FF] dark:bg-blue-950/30 border-blue-200/85 dark:border-blue-900/60',
+    card: 'bg-[#F4F8FF] dark:bg-[#111B2D] border-blue-200/90 dark:border-blue-800/70',
     dot: 'bg-blue-500',
     badge: 'text-blue-700 dark:text-blue-300',
     stroke: '#2563EB',
@@ -183,7 +183,7 @@ const COLOR_STYLES: Record<
     label: '青翠绿',
     mark: 'bg-emerald-200/60 dark:bg-emerald-700/45 text-slate-900 dark:text-emerald-100 rounded px-0.5',
     markActive: 'ring-2 ring-emerald-500/80 bg-emerald-200/90 dark:bg-emerald-600/60',
-    card: 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/85 dark:border-emerald-900/60',
+    card: 'bg-[#F0FDF7] dark:bg-[#10231C] border-emerald-200/90 dark:border-emerald-800/70',
     dot: 'bg-emerald-500',
     badge: 'text-emerald-700 dark:text-emerald-300',
     stroke: '#059669',
@@ -193,7 +193,7 @@ const COLOR_STYLES: Record<
     label: '珊瑚红',
     mark: 'bg-rose-200/60 dark:bg-rose-700/45 text-slate-900 dark:text-rose-100 rounded px-0.5',
     markActive: 'ring-2 ring-rose-500/80 bg-rose-200/90 dark:bg-rose-600/60',
-    card: 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200/85 dark:border-rose-900/60',
+    card: 'bg-[#FFF3F5] dark:bg-[#271319] border-rose-200/90 dark:border-rose-800/70',
     dot: 'bg-rose-500',
     badge: 'text-rose-700 dark:text-rose-300',
     stroke: '#E11D48',
@@ -204,12 +204,12 @@ const COLOR_STYLES: Record<
 const AI_ANNOTATION_STYLE = {
   mark: 'bg-violet-200/55 dark:bg-violet-800/40 text-slate-900 dark:text-violet-100 rounded px-0.5 underline decoration-dotted decoration-violet-500/80 underline-offset-[5px]',
   markActive: 'ring-2 ring-violet-500/85 bg-violet-200/90 dark:bg-violet-700/60',
-  card: 'bg-violet-50/70 dark:bg-violet-950/30 border-violet-200/90 dark:border-violet-800/60 border-dashed',
+  card: 'bg-[#F7F3FF] dark:bg-[#1D152E] border-violet-300/90 dark:border-violet-700/75 border-dashed',
   dot: 'bg-violet-500',
   badge: 'text-violet-700 dark:text-violet-300',
   stroke: '#7C3AED',
   quoteBorder: 'border-violet-300 dark:border-violet-700',
-  focusRing: 'ring-2 ring-violet-500/90 shadow-md',
+  focusRing: 'ring-2 ring-violet-500/90 shadow-xl',
 };
 
 function getAnnotationVisualStyle(ann: AnnotationItem) {
@@ -225,7 +225,7 @@ function getAnnotationVisualStyle(ann: AnnotationItem) {
   const base = COLOR_STYLES[ann.color] || COLOR_STYLES.amber;
   return {
     ...base,
-    focusRing: 'ring-2 ring-blue-500/90 shadow-md',
+    focusRing: 'ring-2 ring-blue-500/90 shadow-xl',
     isAi: false,
     aiKind: null as null,
     title: '批注笔记',
@@ -653,8 +653,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   const marginaliaLaneRef = useRef<HTMLDivElement>(null);
   const [marginaliaLayout, setMarginaliaLayout] = useState<{
     tops: Record<string, number>;
+    order: Record<string, number>;
     minHeight: number;
-  }>({ tops: {}, minHeight: 0 });
+  }>({ tops: {}, order: {}, minHeight: 0 });
 
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
   const [expandedScholarNotes, setExpandedScholarNotes] = useState<Record<string, boolean>>({});
@@ -1072,7 +1073,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       setMarginaliaLayout((prev) =>
         Object.keys(prev.tops).length === 0 && prev.minHeight === 0
           ? prev
-          : { tops: {}, minHeight: 0 }
+          : { tops: {}, order: {}, minHeight: 0 }
       );
       return;
     }
@@ -1126,28 +1127,37 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
       measured.sort((a, b) => a.idealY - b.idealY || a.order - b.order);
 
-      const GAP = 8;
+      // Stagger overlapping cards like fanned index cards (header peek stays visible & clickable)
+      const PEEK_STEP = 38;
       const tops: Record<string, number> = {};
-      let cursorY = 0;
-      for (const m of measured) {
-        const y = Math.round(Math.max(m.idealY, cursorY));
+      const order: Record<string, number> = {};
+      let prevY = -PEEK_STEP;
+      let maxBottom = 0;
+      measured.forEach((m, idx) => {
+        const y = Math.round(Math.max(m.idealY, prevY + PEEK_STEP));
         tops[m.key] = y;
-        cursorY = y + m.height + GAP;
-      }
-      const nextMinHeight = Math.max(0, Math.ceil(cursorY));
+        order[m.key] = idx;
+        prevY = y;
+        maxBottom = Math.max(maxBottom, y + m.height + 12);
+      });
+      const nextMinHeight = Math.max(0, Math.ceil(maxBottom));
 
       setMarginaliaLayout((prev) => {
         if (Math.abs(prev.minHeight - nextMinHeight) > 1) {
-          return { tops, minHeight: nextMinHeight };
+          return { tops, order, minHeight: nextMinHeight };
         }
         const prevKeys = Object.keys(prev.tops);
         const nextKeys = Object.keys(tops);
         if (prevKeys.length !== nextKeys.length) {
-          return { tops, minHeight: nextMinHeight };
+          return { tops, order, minHeight: nextMinHeight };
         }
         for (const k of nextKeys) {
-          if (prev.tops[k] === undefined || Math.abs(prev.tops[k] - tops[k]) > 1) {
-            return { tops, minHeight: nextMinHeight };
+          if (
+            prev.tops[k] === undefined ||
+            Math.abs(prev.tops[k] - tops[k]) > 1 ||
+            prev.order[k] !== order[k]
+          ) {
+            return { tops, order, minHeight: nextMinHeight };
           }
         }
         return prev;
@@ -1326,12 +1336,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         title="单击显示定位引导线，双击查看批注详情"
         className={`rounded-xl border ${
           compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
-        } cursor-pointer transition-all ${style.card} ${
+        } cursor-pointer transition-all duration-150 ${style.card} ${
           isFocused
             ? style.focusRing
             : isDimmed
-              ? 'opacity-65 hover:opacity-100 hover:shadow-sm'
-              : 'hover:shadow-sm'
+              ? 'opacity-25 hover:opacity-90 shadow-xs'
+              : 'shadow-[0_-2px_10px_rgba(15,23,42,0.06)] hover:shadow-md'
         }`}
       >
         <div className="flex items-start justify-between gap-2">
@@ -2381,21 +2391,27 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             style={{ minHeight: marginaliaLayout.minHeight }}
             className="hidden lg:block lg:col-span-5 self-stretch lg:pl-7 lg:border-l lg:border-slate-200/70 dark:lg:border-slate-800/80 relative font-sans"
           >
-            {floatingMarginaliaItems.map((item) => {
+            {floatingMarginaliaItems.map((item, idx) => {
               const top = marginaliaLayout.tops[item.key] ?? 0;
+              const stackOrder = marginaliaLayout.order[item.key] ?? idx;
               const isItemFocused =
                 item.kind === 'annotation' && focusedAnnId === item.ann.id;
+              const zIndex = isItemFocused ? 40 : 10 + Math.min(stackOrder, 18);
               return (
                 <div
                   key={item.key}
                   data-marginalia-key={item.key}
-                  style={{ top }}
-                  className={`absolute left-7 right-0 transition-[top] duration-150 ease-out ${
-                    isItemFocused ? 'z-20' : 'z-10'
-                  }`}
+                  style={{ top, zIndex }}
+                  className="absolute left-7 right-0 transition-[top,opacity] duration-150 ease-out"
                 >
                   {item.kind === 'scholar' ? (
-                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-1">
+                    <div
+                      className={`rounded-xl border border-slate-200/90 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-900 p-2.5 space-y-1 transition-opacity duration-150 ${
+                        focusedAnnId
+                          ? 'opacity-25 hover:opacity-90'
+                          : 'shadow-[0_-2px_10px_rgba(15,23,42,0.05)]'
+                      }`}
+                    >
                       <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="font-semibold text-slate-700 dark:text-slate-200">
                           {item.note.source} · {item.note.title}
