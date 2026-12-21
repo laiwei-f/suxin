@@ -650,6 +650,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
+  const marginaliaLaneRef = useRef<HTMLDivElement>(null);
+  const [marginaliaLayout, setMarginaliaLayout] = useState<{
+    tops: Record<string, number>;
+    minHeight: number;
+  }>({ tops: {}, minHeight: 0 });
 
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
   const [expandedScholarNotes, setExpandedScholarNotes] = useState<Record<string, boolean>>({});
@@ -1006,6 +1011,174 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     prefs.showTranslation,
   ]);
 
+  const useFloatingMarginalia =
+    chapterHasSideColumn && !(chapterHasTranslations && prefs.showTranslation);
+
+  const floatingMarginaliaItems = useMemo(() => {
+    if (!useFloatingMarginalia) return [];
+    const items: (
+      | {
+          key: string;
+          kind: 'scholar';
+          paragraphId: string;
+          paraOrder: number;
+          note: NonNullable<ParagraphData['scholarNotes']>[number];
+        }
+      | {
+          key: string;
+          kind: 'annotation';
+          paragraphId: string;
+          paraOrder: number;
+          ann: AnnotationItem;
+        }
+    )[] = [];
+
+    chapter.paragraphs.forEach((p, pIdx) => {
+      const visibleScholar = (p.scholarNotes || []).filter(
+        (sn) => expandedScholarNotes[sn.id] || prefs.showInlineNotes
+      );
+      for (const sn of visibleScholar) {
+        items.push({
+          key: `sn-${sn.id}`,
+          kind: 'scholar',
+          paragraphId: p.id,
+          paraOrder: pIdx,
+          note: sn,
+        });
+      }
+      const paraAnns = annotationsByPara[p.id] || [];
+      for (const ann of paraAnns) {
+        items.push({
+          key: `ann-${ann.id}`,
+          kind: 'annotation',
+          paragraphId: p.id,
+          paraOrder: pIdx,
+          ann,
+        });
+      }
+    });
+
+    return items;
+  }, [
+    useFloatingMarginalia,
+    chapter.paragraphs,
+    expandedScholarNotes,
+    prefs.showInlineNotes,
+    annotationsByPara,
+  ]);
+
+  useEffect(() => {
+    if (!useFloatingMarginalia || floatingMarginaliaItems.length === 0) {
+      setMarginaliaLayout((prev) =>
+        Object.keys(prev.tops).length === 0 && prev.minHeight === 0
+          ? prev
+          : { tops: {}, minHeight: 0 }
+      );
+      return;
+    }
+
+    const computeMarginaliaPositions = () => {
+      const lane = marginaliaLaneRef.current;
+      const wrapper = contentWrapperRef.current;
+      if (!lane || !wrapper) return;
+      const laneRect = lane.getBoundingClientRect();
+      if (laneRect.width < 10) return;
+
+      const measured = floatingMarginaliaItems.map((item, idx) => {
+        const cardEl = lane.querySelector(
+          `[data-marginalia-key="${item.key}"]`
+        ) as HTMLElement | null;
+        const height = cardEl ? cardEl.getBoundingClientRect().height : 84;
+
+        let idealY: number | null = null;
+        if (item.kind === 'annotation') {
+          const markEls = Array.from(
+            wrapper.querySelectorAll(`[data-ann-marks~="${item.ann.id}"]`)
+          ) as HTMLElement[];
+          for (const el of markEls) {
+            const rects = Array.from(el.getClientRects()).filter(
+              (r) => r.width > 0.5 && r.height > 0.5
+            );
+            if (rects.length > 0) {
+              idealY = rects[0].top - laneRect.top - 6;
+              break;
+            }
+          }
+        }
+        if (idealY === null) {
+          const paraEl = wrapper.querySelector(
+            `[data-para-source="${item.paragraphId}"]`
+          ) as HTMLElement | null;
+          if (paraEl) {
+            idealY = paraEl.getBoundingClientRect().top - laneRect.top;
+          } else {
+            idealY = 0;
+          }
+        }
+
+        return {
+          key: item.key,
+          idealY: Math.max(0, idealY),
+          height: Math.max(40, height),
+          order: idx,
+        };
+      });
+
+      measured.sort((a, b) => a.idealY - b.idealY || a.order - b.order);
+
+      const GAP = 8;
+      const tops: Record<string, number> = {};
+      let cursorY = 0;
+      for (const m of measured) {
+        const y = Math.round(Math.max(m.idealY, cursorY));
+        tops[m.key] = y;
+        cursorY = y + m.height + GAP;
+      }
+      const nextMinHeight = Math.max(0, Math.ceil(cursorY));
+
+      setMarginaliaLayout((prev) => {
+        if (Math.abs(prev.minHeight - nextMinHeight) > 1) {
+          return { tops, minHeight: nextMinHeight };
+        }
+        const prevKeys = Object.keys(prev.tops);
+        const nextKeys = Object.keys(tops);
+        if (prevKeys.length !== nextKeys.length) {
+          return { tops, minHeight: nextMinHeight };
+        }
+        for (const k of nextKeys) {
+          if (prev.tops[k] === undefined || Math.abs(prev.tops[k] - tops[k]) > 1) {
+            return { tops, minHeight: nextMinHeight };
+          }
+        }
+        return prev;
+      });
+    };
+
+    const rafId = requestAnimationFrame(computeMarginaliaPositions);
+    const tId = window.setTimeout(computeMarginaliaPositions, 120);
+    const wrapper = contentWrapperRef.current;
+    const ro = wrapper ? new ResizeObserver(computeMarginaliaPositions) : null;
+    if (wrapper && ro) ro.observe(wrapper);
+    window.addEventListener('resize', computeMarginaliaPositions);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(tId);
+      ro?.disconnect();
+      window.removeEventListener('resize', computeMarginaliaPositions);
+    };
+  }, [
+    useFloatingMarginalia,
+    floatingMarginaliaItems,
+    chapter.id,
+    prefs.fontSize,
+    prefs.showInlineNotes,
+    tocOpen,
+    assistantOpen,
+    expandedComments,
+    expandedScholarNotes,
+  ]);
+
   // Compute SVG connector coordinates relative to contentWrapperRef (scroll-proof & exact to quote)
   useEffect(() => {
     if (!focusedAnnId) {
@@ -1022,9 +1195,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         return;
       }
 
-      const cardEl = wrapper.querySelector(
-        `[data-ann-card="${focusedAnnId}"]`
-      ) as HTMLElement | null;
+      const cardEl =
+        Array.from(
+          wrapper.querySelectorAll(`[data-ann-card="${focusedAnnId}"]`)
+        ).find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        }) as HTMLElement | undefined;
       if (!cardEl) {
         setLeaderLine(null);
         return;
@@ -1114,11 +1291,157 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     assistantOpen,
     expandedComments,
     expandedScholarNotes,
+    marginaliaLayout,
   ]);
+
+  const renderAnnotationCard = (
+    ann: AnnotationItem,
+    paragraphId: string,
+    compact = false
+  ) => {
+    const style = getAnnotationVisualStyle(ann);
+    const displayTags = style.isAi
+      ? ann.tags.filter((t) => t !== 'AI释义' && t !== 'AI札记')
+      : ann.tags;
+    const isFocused = focusedAnnId === ann.id;
+    const isJumpMatch = isFocused && focusedAnnotationId === ann.id;
+    const isDimmed = Boolean(focusedAnnId && !isFocused);
+    const isLongNote = Boolean(
+      ann.note &&
+        (ann.note.length > (compact ? 95 : 130) ||
+          ann.note.split(/\r?\n/).length > (compact ? 3 : 4))
+    );
+    return (
+      <div
+        key={ann.id}
+        data-ann-card={ann.id}
+        onClick={(e) => {
+          e.stopPropagation();
+          setFocusedAnnId((prev) => (prev === ann.id ? null : ann.id));
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setViewedAnnotation(ann);
+        }}
+        title="单击显示定位引导线，双击查看批注详情"
+        className={`rounded-xl border ${
+          compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
+        } cursor-pointer transition-all ${style.card} ${
+          isFocused
+            ? style.focusRing
+            : isDimmed
+              ? 'opacity-65 hover:opacity-100 hover:shadow-sm'
+              : 'hover:shadow-sm'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+            {style.isAi ? (
+              <Sparkles className="w-3 h-3 text-violet-600 dark:text-violet-400 shrink-0" />
+            ) : (
+              <span className={`w-2 h-2 rounded-full ${style.dot}`} />
+            )}
+            <span className={style.badge}>{style.title}</span>
+            {isJumpMatch && (
+              <span className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-medium">
+                回溯定位
+              </span>
+            )}
+            {displayTags.length > 0 && (
+              <span className="text-slate-400 font-normal">
+                · {displayTags.join(' · ')}
+              </span>
+            )}
+          </div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="flex items-center gap-0.5 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => setViewedAnnotation(ann)}
+              title="批注详情"
+              className="p-0.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setComposer({
+                  mode: 'edit',
+                  annotationId: ann.id,
+                  paragraphId,
+                  quote: ann.quote,
+                  note: ann.note,
+                  color: ann.color,
+                  tagsInput: ann.tags.join(' '),
+                })
+              }
+              title="编辑批注"
+              className="p-0.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Edit3 className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onDeleteAnnotation(ann.id)}
+              title="删除批注"
+              className="p-0.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {ann.quote && (
+          <div
+            className={`mt-1 rounded-lg bg-white/65 dark:bg-slate-900/45 px-2 ${
+              compact ? 'py-1 text-[11.5px] line-clamp-1' : 'py-1.5 text-[12px] line-clamp-2'
+            } font-classical text-slate-500 dark:text-slate-400`}
+          >
+            “{ann.quote}”
+          </div>
+        )}
+        {ann.note && (
+          <div className="mt-1 font-sans">
+            <div
+              className={
+                isLongNote
+                  ? `${compact ? 'max-h-[72px]' : 'max-h-[96px]'} overflow-hidden [mask-image:linear-gradient(to_bottom,black_62%,transparent_100%)]`
+                  : ''
+              }
+            >
+              <MarkdownContent
+                content={ann.note}
+                size={compact ? 'xs' : 'sm'}
+                className="text-slate-800 dark:text-slate-100"
+              />
+            </div>
+            {isLongNote && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setViewedAnnotation(ann);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                className={`mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium hover:underline ${style.badge}`}
+              >
+                <span>批注详情 · 查看全部</span>
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderSegments = (
     p: ParagraphData,
-    highlights: { quote: string; color: HighlightColor; id: string }[],
+    highlights: { quote: string; color: HighlightColor; id: string; isAi?: boolean }[],
     paraEntityMarks: UserEntityMark[],
     paraTracedEntity: { id: string; name: string; category: EntityCategory } | null
   ) => {
@@ -1655,8 +1978,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           </div>
         )}
 
-        {/* Unified Paragraphs List — EVERY paragraph keeps identical left-column styling regardless of annotations */}
-        <div className={chapterHasTranslations && prefs.showTranslation ? 'space-y-3' : 'space-y-2'}>
+        {/* Unified Paragraphs List — independent floating right marginalia column keeps left reading prose compact */}
+        <div
+          className={
+            useFloatingMarginalia
+              ? 'grid grid-cols-1 lg:grid-cols-12 items-start'
+              : ''
+          }
+        >
+        <div
+          className={`${
+            useFloatingMarginalia ? 'lg:col-span-7 lg:pr-7 space-y-2' : chapterHasTranslations && prefs.showTranslation ? 'space-y-3' : 'space-y-2'
+          }`}
+        >
           {chapter.paragraphs.map((p, pIdx) => {
             const isHeadingPara = isChapterHeadingParagraph(p, pIdx, chapter, isContentsView);
             const paraAnnotations = annotationsByPara[p.id] || [];
@@ -1833,7 +2167,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 {/* Uniform Grid Across Entire Chapter */}
                 <div
                   className={`grid items-stretch ${
-                    chapterHasSideColumn
+                    chapterHasSideColumn && !useFloatingMarginalia
                       ? 'grid-cols-1 lg:grid-cols-12'
                       : 'grid-cols-1 max-w-3xl'
                   }`}
@@ -1843,7 +2177,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                     data-para-source={p.id}
                     onMouseUp={() => handleMouseUp(p.id)}
                     className={`font-classical text-slate-900 dark:text-slate-100 select-text ${fontSizeClass} ${
-                      chapterHasSideColumn ? 'lg:col-span-7 lg:pr-7' : ''
+                      chapterHasSideColumn && !useFloatingMarginalia
+                        ? 'lg:col-span-7 lg:pr-7'
+                        : ''
                     }`}
                   >
                     {p.originalText && (
@@ -1970,11 +2306,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                     )}
                   </div>
 
-                  {/* RIGHT ZONE: Distinct Modern Sans-Serif Marginalia & Translation Column */}
-                  {chapterHasSideColumn && (
+                  {/* RIGHT ZONE: Dual-column paired mode OR mobile fallback under paragraph */}
+                  {chapterHasSideColumn && !useFloatingMarginalia && (
                     <div
                       className={`lg:col-span-5 lg:pl-7 lg:border-l lg:border-slate-200/70 dark:lg:border-slate-800/80 font-sans ${
-                        hasSideItems ? 'mt-2.5 lg:mt-0 space-y-2.5' : ''
+                        hasSideItems ? 'mt-2.5 lg:mt-0 space-y-2' : ''
                       }`}
                     >
                       {showDualColumn && (
@@ -1989,7 +2325,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       {visibleScholarNotes.map((sn) => (
                         <div
                           key={sn.id}
-                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1"
+                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-1"
                         >
                           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                             <span className="font-semibold text-slate-700 dark:text-slate-200">
@@ -2003,145 +2339,81 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                         </div>
                       ))}
 
-                      {paraAnnotations.map((ann) => {
-                        const style = getAnnotationVisualStyle(ann);
-                        const displayTags = style.isAi
-                          ? ann.tags.filter((t) => t !== 'AI释义' && t !== 'AI札记')
-                          : ann.tags;
-                        const isFocused = focusedAnnId === ann.id;
-                        const isJumpMatch = isFocused && focusedAnnotationId === ann.id;
-                        const isDimmed = Boolean(focusedAnnId && !isFocused);
-                        const isLongNote = Boolean(
-                          ann.note &&
-                            (ann.note.length > 130 || ann.note.split(/\r?\n/).length > 4)
-                        );
-                        return (
-                          <div
-                            key={ann.id}
-                            data-ann-card={ann.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setFocusedAnnId((prev) => (prev === ann.id ? null : ann.id));
-                            }}
-                            onDoubleClick={(e) => {
-                              e.stopPropagation();
-                              setViewedAnnotation(ann);
-                            }}
-                            title="单击显示定位引导线，双击查看批注详情"
-                            className={`rounded-xl border px-3.5 py-2.5 cursor-pointer transition-all ${style.card} ${
-                              isFocused
-                                ? style.focusRing
-                                : isDimmed
-                                  ? 'opacity-65 hover:opacity-100 hover:shadow-sm'
-                                  : 'hover:shadow-sm'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
-                                {style.isAi ? (
-                                  <Sparkles className="w-3 h-3 text-violet-600 dark:text-violet-400 shrink-0" />
-                                ) : (
-                                  <span className={`w-2 h-2 rounded-full ${style.dot}`} />
-                                )}
-                                <span className={style.badge}>{style.title}</span>
-                                {isJumpMatch && (
-                                  <span className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-medium">
-                                    回溯定位
-                                  </span>
-                                )}
-                                {displayTags.length > 0 && (
-                                  <span className="text-slate-400 font-normal">
-                                    · {displayTags.join(' · ')}
-                                  </span>
-                                )}
-                              </div>
-                              <div
-                                onClick={(e) => e.stopPropagation()}
-                                onDoubleClick={(e) => e.stopPropagation()}
-                                className="flex items-center gap-0.5 shrink-0"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => setViewedAnnotation(ann)}
-                                  title="批注详情"
-                                  className="p-1 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
-                                >
-                                  <Maximize2 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setComposer({
-                                      mode: 'edit',
-                                      annotationId: ann.id,
-                                      paragraphId: p.id,
-                                      quote: ann.quote,
-                                      note: ann.note,
-                                      color: ann.color,
-                                      tagsInput: ann.tags.join(' '),
-                                    })
-                                  }
-                                  title="编辑批注"
-                                  className="p-1 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteAnnotation(ann.id)}
-                                  title="删除批注"
-                                  className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
+                      {paraAnnotations.map((ann) =>
+                        renderAnnotationCard(ann, p.id, true)
+                      )}
+                    </div>
+                  )}
 
-                            {ann.quote && (
-                              <div className="mt-1.5 rounded-lg bg-white/65 dark:bg-slate-900/45 px-2.5 py-1.5 font-classical text-[12px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                                “{ann.quote}”
-                              </div>
-                            )}
-                            {ann.note && (
-                              <div className="mt-1.5 font-sans">
-                                <div
-                                  className={
-                                    isLongNote
-                                      ? 'max-h-[108px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_62%,transparent_100%)]'
-                                      : ''
-                                  }
-                                >
-                                  <MarkdownContent
-                                    content={ann.note}
-                                    size="sm"
-                                    className="text-slate-800 dark:text-slate-100"
-                                  />
-                                </div>
-                                {isLongNote && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setViewedAnnotation(ann);
-                                    }}
-                                    onDoubleClick={(e) => e.stopPropagation()}
-                                    className={`mt-1.5 inline-flex items-center gap-1 text-[11.5px] font-medium hover:underline ${style.badge}`}
-                                  >
-                                    <span>批注详情 · 查看全部</span>
-                                    <ChevronRight className="w-3 h-3" />
-                                  </button>
-                                )}
-                              </div>
-                            )}
+                  {useFloatingMarginalia && (paraAnnotations.length > 0 || visibleScholarNotes.length > 0) && (
+                    <div className="mt-2 space-y-2 font-sans lg:hidden">
+                      {visibleScholarNotes.map((sn) => (
+                        <div
+                          key={sn.id}
+                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {sn.source} · {sn.title}
+                            </span>
+                            <span>{sn.author}</span>
                           </div>
-                        );
-                      })}
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {sn.content}
+                          </p>
+                        </div>
+                      ))}
+                      {paraAnnotations.map((ann) =>
+                        renderAnnotationCard(ann, p.id, true)
+                      )}
                     </div>
                   )}
                 </div>
               </article>
             );
           })}
+        </div>
+
+        {/* Independent Floating Right Marginalia Lane (desktop) — collision-resolved downward only, never pushes left body text */}
+        {useFloatingMarginalia && (
+          <div
+            ref={marginaliaLaneRef}
+            style={{ minHeight: marginaliaLayout.minHeight }}
+            className="hidden lg:block lg:col-span-5 self-stretch lg:pl-7 lg:border-l lg:border-slate-200/70 dark:lg:border-slate-800/80 relative font-sans"
+          >
+            {floatingMarginaliaItems.map((item) => {
+              const top = marginaliaLayout.tops[item.key] ?? 0;
+              const isItemFocused =
+                item.kind === 'annotation' && focusedAnnId === item.ann.id;
+              return (
+                <div
+                  key={item.key}
+                  data-marginalia-key={item.key}
+                  style={{ top }}
+                  className={`absolute left-7 right-0 transition-[top] duration-150 ease-out ${
+                    isItemFocused ? 'z-20' : 'z-10'
+                  }`}
+                >
+                  {item.kind === 'scholar' ? (
+                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {item.note.source} · {item.note.title}
+                        </span>
+                        <span>{item.note.author}</span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {item.note.content}
+                      </p>
+                    </div>
+                  ) : (
+                    renderAnnotationCard(item.ann, item.paragraphId, true)
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
         </div>
         </>
         )}
