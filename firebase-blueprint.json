@@ -338,6 +338,10 @@
           "type": "string",
           "maxLength": 60
         },
+        "applyToBook": {
+          "type": "boolean",
+          "description": "Whether this entity card automatically highlights all occurrences across the entire book."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

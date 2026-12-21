@@ -41,6 +41,7 @@ export interface UserEntityMark {
   deathMonth?: string;
   deathDay?: string;
   courtesyName?: string;
+  applyToBook?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }

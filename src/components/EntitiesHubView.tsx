@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDownUp,
   ArrowUpRight,
+  BookOpen,
   Download,
   Edit3,
   GitFork,
@@ -19,6 +20,7 @@ import {
   formatLifeDate,
   getPersonStatusNote,
   hasAnyLifeDate,
+  isEntityAppliedToBook,
   normalizeCalendar,
   normalizeDomainMode,
 } from '../lib/entityUtils';
@@ -100,6 +102,7 @@ interface EntitiesHubViewProps {
       deathMonth?: string;
       deathDay?: string;
       courtesyName?: string;
+      applyToBook?: boolean;
     }
   ) => Promise<void>;
   onDeleteEntityMark: (id: string) => Promise<void>;
@@ -874,26 +877,68 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                   </span>
 
                   <div className="flex items-center gap-1 shrink-0">
-                    {isUser && item.rawMark && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setEditingDraft(draftFromUserEntityMark(item.rawMark!))}
-                          title="编辑人物/地点与历法生卒"
-                          className="p-1 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        >
-                          <Edit3 className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteEntityMark(item.id)}
-                          title="删除自建词条"
-                          className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </>
-                    )}
+                    {isUser && item.rawMark && (() => {
+                      const raw = item.rawMark;
+                      const applied = isEntityAppliedToBook(raw);
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateEntityMark(raw.id, {
+                                category: raw.category,
+                                domainMode: raw.domainMode,
+                                name: raw.name,
+                                subLabel: raw.subLabel,
+                                role: raw.role,
+                                bio: raw.bio,
+                                calendar: raw.calendar,
+                                calendarDetail: raw.calendarDetail,
+                                birthEra: raw.birthEra,
+                                birthYear: raw.birthYear,
+                                birthMonth: raw.birthMonth,
+                                birthDay: raw.birthDay,
+                                deathEra: raw.deathEra,
+                                deathYear: raw.deathYear,
+                                deathMonth: raw.deathMonth,
+                                deathDay: raw.deathDay,
+                                courtesyName: raw.courtesyName,
+                                applyToBook: !applied,
+                              })
+                            }
+                            title={
+                              applied
+                                ? '已标记到全文，点击改为仅标记源段落'
+                                : '当前仅标记源段落，点击标记到全文'
+                            }
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium flex items-center gap-0.5 transition-colors whitespace-nowrap ${
+                              applied
+                                ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-300 hover:bg-blue-100/80'
+                                : 'text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <BookOpen className="w-2.5 h-2.5" />
+                            <span>{applied ? '全书' : '本段'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingDraft(draftFromUserEntityMark(raw))}
+                            title="编辑人物/地点与历法生卒"
+                            className="p-1 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteEntityMark(item.id)}
+                            title="删除自建词条"
+                            className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </>
+                      );
+                    })()}
 
                     {item.chapterId && item.paragraphId && (
                       <button
@@ -947,6 +992,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
               deathMonth: draft.deathMonth,
               deathDay: draft.deathDay,
               courtesyName: draft.courtesyName,
+              applyToBook: draft.applyToBook,
             });
           }
           setEditingDraft(null);

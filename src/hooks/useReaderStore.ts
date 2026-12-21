@@ -438,6 +438,8 @@ export function useReaderStore() {
             deathMonth: String(data.deathMonth || ''),
             deathDay: String(data.deathDay || ''),
             courtesyName: String(data.courtesyName || ''),
+            applyToBook:
+              typeof data.applyToBook === 'boolean' ? data.applyToBook : undefined,
             createdAtMs: tsToMs(data.createdAt),
             updatedAtMs: tsToMs(data.updatedAt),
           };
@@ -858,6 +860,7 @@ export function useReaderStore() {
       deathMonth?: string;
       deathDay?: string;
       courtesyName?: string;
+      applyToBook?: boolean;
     }) => {
       const cleanName = input.name.trim().slice(0, 80);
       if (!cleanName) return;
@@ -873,6 +876,8 @@ export function useReaderStore() {
       const cleanDeathMonth = input.category === 'person' ? (input.deathMonth || '').trim().slice(0, 16) : '';
       const cleanDeathDay = input.category === 'person' ? (input.deathDay || '').trim().slice(0, 16) : '';
       const cleanCourtesyName = input.category === 'person' ? (input.courtesyName || '').trim().slice(0, 60) : '';
+      const cleanApplyToBook =
+        typeof input.applyToBook === 'boolean' ? input.applyToBook : cleanName.length >= 2;
       const cleanSubLabel = input.subLabel.trim().slice(0, 60);
       const cleanRole = input.role.trim().slice(0, 120);
       const cleanBio = input.bio.trim().slice(0, 3000);
@@ -903,6 +908,7 @@ export function useReaderStore() {
           deathMonth: cleanDeathMonth,
           deathDay: cleanDeathDay,
           courtesyName: cleanCourtesyName,
+          applyToBook: cleanApplyToBook,
           createdAtMs: now,
           updatedAtMs: now,
         };
@@ -934,6 +940,7 @@ export function useReaderStore() {
           deathMonth: cleanDeathMonth,
           deathDay: cleanDeathDay,
           courtesyName: cleanCourtesyName,
+          applyToBook: cleanApplyToBook,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -965,6 +972,7 @@ export function useReaderStore() {
         deathMonth?: string;
         deathDay?: string;
         courtesyName?: string;
+        applyToBook?: boolean;
       }
     ) => {
       const cleanName = patch.name.trim().slice(0, 80);
@@ -981,6 +989,7 @@ export function useReaderStore() {
       const cleanDeathMonth = patch.category === 'person' ? (patch.deathMonth || '').trim().slice(0, 16) : '';
       const cleanDeathDay = patch.category === 'person' ? (patch.deathDay || '').trim().slice(0, 16) : '';
       const cleanCourtesyName = patch.category === 'person' ? (patch.courtesyName || '').trim().slice(0, 60) : '';
+      const hasApplyToBook = typeof patch.applyToBook === 'boolean';
       const cleanSubLabel = patch.subLabel.trim().slice(0, 60);
       const cleanRole = patch.role.trim().slice(0, 120);
       const cleanBio = patch.bio.trim().slice(0, 3000);
@@ -1008,6 +1017,7 @@ export function useReaderStore() {
                   deathMonth: cleanDeathMonth,
                   deathDay: cleanDeathDay,
                   courtesyName: cleanCourtesyName,
+                  ...(hasApplyToBook ? { applyToBook: patch.applyToBook } : {}),
                   updatedAtMs: Date.now(),
                 }
               : m
@@ -1036,6 +1046,7 @@ export function useReaderStore() {
           deathMonth: cleanDeathMonth,
           deathDay: cleanDeathDay,
           courtesyName: cleanCourtesyName,
+          ...(hasApplyToBook ? { applyToBook: patch.applyToBook } : {}),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {

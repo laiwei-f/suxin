@@ -28,11 +28,13 @@ import {
 } from '../lib/annotationAnchor';
 import { MarkdownContent, stripMarkdownPreview } from './MarkdownContent';
 import {
+  escapeRegExp,
   formatCalendarLabel,
   formatLifeDate,
   getEntityInlineDisplayText,
   getPersonStatusNote,
   guessBookDomainMode,
+  isEntityAppliedToBook,
   normalizeDomainMode,
 } from '../lib/entityUtils';
 import {
@@ -105,6 +107,7 @@ interface ReadingCanvasProps {
     deathMonth?: string;
     deathDay?: string;
     courtesyName?: string;
+    applyToBook?: boolean;
   }) => Promise<void>;
   onUpdateEntityMark: (
     id: string,
@@ -126,6 +129,7 @@ interface ReadingCanvasProps {
       deathMonth?: string;
       deathDay?: string;
       courtesyName?: string;
+      applyToBook?: boolean;
     }
   ) => Promise<void>;
   onDeleteEntityMark: (id: string) => Promise<void>;
@@ -470,6 +474,11 @@ function renderHighlightedString(
   return nodes;
 }
 
+interface BookWideEntityMatcher {
+  regex: RegExp;
+  map: Map<string, UserEntityMark>;
+}
+
 function renderTextWithEntitiesAndHighlights(
   text: string,
   highlights: { quote: string; color: HighlightColor; id: string; isAi?: boolean }[],
@@ -477,10 +486,11 @@ function renderTextWithEntitiesAndHighlights(
   focusedAnnId: string | null,
   onClickHighlight: (id: string) => void,
   onClickEntityMark: (mark: UserEntityMark) => void,
-  tracedEntity?: { id: string; name: string; category: EntityCategory } | null
+  tracedEntity?: { id: string; name: string; category: EntityCategory } | null,
+  bookWideMatcher?: BookWideEntityMatcher | null
 ): React.ReactNode {
   if (!text) return text;
-  if (!entityMarks.length) {
+  if (!entityMarks.length && !bookWideMatcher) {
     return renderHighlightedString(text, highlights, focusedAnnId, onClickHighlight);
   }
 
@@ -490,25 +500,49 @@ function renderTextWithEntitiesAndHighlights(
     mark: UserEntityMark;
   }
 
-  const sortedMarks = [...entityMarks]
-    .filter((m) => m.name.trim().length > 0)
-    .sort((a, b) => b.name.length - a.name.length);
-
   const matches: EntityMatch[] = [];
   const isOccupied = (s: number, e: number) =>
     matches.some((m) => s < m.end && e > m.start);
 
-  for (const mark of sortedMarks) {
-    const token = mark.name.trim();
-    let searchFrom = 0;
-    while (searchFrom < text.length) {
-      const idx = text.indexOf(token, searchFrom);
-      if (idx === -1) break;
-      const end = idx + token.length;
-      if (!isOccupied(idx, end)) {
-        matches.push({ start: idx, end, mark });
+  // 1. Paragraph-local marks take priority over book-wide auto matches
+  if (entityMarks.length > 0) {
+    const sortedMarks = [...entityMarks]
+      .filter((m) => m.name.trim().length > 0)
+      .sort((a, b) => b.name.length - a.name.length);
+
+    for (const mark of sortedMarks) {
+      const token = mark.name.trim();
+      let searchFrom = 0;
+      while (searchFrom < text.length) {
+        const idx = text.indexOf(token, searchFrom);
+        if (idx === -1) break;
+        const end = idx + token.length;
+        if (!isOccupied(idx, end)) {
+          matches.push({ start: idx, end, mark });
+        }
+        searchFrom = end;
       }
-      searchFrom = end;
+    }
+  }
+
+  // 2. Book-wide marks matched in a single pass via pre-compiled longest-first RegExp
+  if (bookWideMatcher) {
+    bookWideMatcher.regex.lastIndex = 0;
+    let exec: RegExpExecArray | null;
+    while ((exec = bookWideMatcher.regex.exec(text)) !== null) {
+      const token = exec[0];
+      if (!token) {
+        bookWideMatcher.regex.lastIndex++;
+        continue;
+      }
+      const start = exec.index;
+      const end = start + token.length;
+      if (!isOccupied(start, end)) {
+        const mark = bookWideMatcher.map.get(token);
+        if (mark) {
+          matches.push({ start, end, mark });
+        }
+      }
     }
   }
 
@@ -1249,12 +1283,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
   const openEntityComposerFromSelection = (category: EntityCategory) => {
     if (!selectionPopover) return;
+    const trimmed = selectionPopover.text.trim();
     setEntityComposer(
       createEmptyEntityDraft({
         paragraphId: selectionPopover.paragraphId,
         category,
         domainMode: guessBookDomainMode(book),
         name: selectionPopover.text.slice(0, 40),
+        applyToBook: trimmed.length >= 2,
       })
     );
     setSelectionPopover(null);
@@ -1282,6 +1318,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         deathMonth: draft.deathMonth,
         deathDay: draft.deathDay,
         courtesyName: draft.courtesyName,
+        applyToBook: draft.applyToBook,
       });
     } else {
       await onAddEntityMark({
@@ -1305,6 +1342,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         deathMonth: draft.deathMonth,
         deathDay: draft.deathDay,
         courtesyName: draft.courtesyName,
+        applyToBook: draft.applyToBook,
       });
     }
     setEntityComposer(null);
@@ -1379,6 +1417,24 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     }
     return map;
   }, [entityMarks, book.id, chapter.id]);
+
+  // Pre-compile a single longest-first RegExp for all book-wide entity cards in this book
+  const bookWideEntityMatcher = useMemo<BookWideEntityMatcher | null>(() => {
+    const tokenMap = new Map<string, UserEntityMark>();
+    for (const mark of entityMarks) {
+      if (mark.bookId !== book.id) continue;
+      if (!isEntityAppliedToBook(mark)) continue;
+      const token = mark.name.trim();
+      if (!token || tokenMap.has(token)) continue;
+      tokenMap.set(token, mark);
+    }
+    if (tokenMap.size === 0) return null;
+    const tokens = Array.from(tokenMap.keys()).sort((a, b) => b.length - a.length);
+    return {
+      regex: new RegExp(tokens.map(escapeRegExp).join('|'), 'g'),
+      map: tokenMap,
+    };
+  }, [entityMarks, book.id]);
 
   const bookmarksByPara = useMemo(() => {
     const map: Record<string, BookmarkItem> = {};
@@ -1751,7 +1807,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         focusedAnnId,
         (id) => setFocusedAnnId((prev) => (prev === id ? null : id)),
         handleOpenMark,
-        paraTracedEntity
+        paraTracedEntity,
+        bookWideEntityMatcher
       );
     }
 
@@ -1766,7 +1823,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               focusedAnnId,
               (id) => setFocusedAnnId((prev) => (prev === id ? null : id)),
               handleOpenMark,
-              paraTracedEntity
+              paraTracedEntity,
+              bookWideEntityMatcher
             )}
           </React.Fragment>
         );
@@ -2953,41 +3011,46 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         >
           {(() => {
             const isUser = viewedEntity.source === 'user';
-            const category: EntityCategory = isUser
-              ? viewedEntity.mark.category
-              : viewedEntity.entity.category || 'person';
+            const liveUserMark = isUser
+              ? entityMarks.find((m) => m.id === viewedEntity.mark.id) || viewedEntity.mark
+              : null;
+            const builtinEntity = viewedEntity.source === 'builtin' ? viewedEntity.entity : null;
+            const category: EntityCategory = liveUserMark
+              ? liveUserMark.category
+              : builtinEntity?.category || 'person';
             const isPlace = category === 'place';
-            const domainMode: EntityDomainMode = isUser
-              ? normalizeDomainMode(viewedEntity.mark.domainMode)
+            const domainMode: EntityDomainMode = liveUserMark
+              ? normalizeDomainMode(liveUserMark.domainMode)
               : 'classic';
-            const name = isUser ? viewedEntity.mark.name : viewedEntity.entity.name;
-            const subLabel = isUser
+            const name = liveUserMark ? liveUserMark.name : builtinEntity?.name || '';
+            const subLabel = liveUserMark
               ? isPlace
-                ? viewedEntity.mark.subLabel
-                : getPersonStatusNote(viewedEntity.mark)
-              : viewedEntity.entity.eraOrDates;
-            const role = isUser ? viewedEntity.mark.role : viewedEntity.entity.role;
-            const bio = isUser ? viewedEntity.mark.bio : viewedEntity.entity.bio;
-            const calLabel = isUser
-              ? formatCalendarLabel(viewedEntity.mark.calendar, viewedEntity.mark.calendarDetail)
+                ? liveUserMark.subLabel
+                : getPersonStatusNote(liveUserMark)
+              : builtinEntity?.eraOrDates;
+            const role = liveUserMark ? liveUserMark.role : builtinEntity?.role || '';
+            const bio = liveUserMark ? liveUserMark.bio : builtinEntity?.bio || '';
+            const calLabel = liveUserMark
+              ? formatCalendarLabel(liveUserMark.calendar, liveUserMark.calendarDetail)
               : '';
-            const courtesyName = isUser ? viewedEntity.mark.courtesyName : '';
-            const birthText = isUser
+            const courtesyName = liveUserMark ? liveUserMark.courtesyName : '';
+            const appliedToBook = liveUserMark ? isEntityAppliedToBook(liveUserMark) : false;
+            const birthText = liveUserMark
               ? formatLifeDate(
-                  viewedEntity.mark.birthYear,
-                  viewedEntity.mark.birthMonth,
-                  viewedEntity.mark.birthDay,
-                  viewedEntity.mark.birthEra,
-                  viewedEntity.mark.calendar
+                  liveUserMark.birthYear,
+                  liveUserMark.birthMonth,
+                  liveUserMark.birthDay,
+                  liveUserMark.birthEra,
+                  liveUserMark.calendar
                 )
               : '';
-            const deathText = isUser
+            const deathText = liveUserMark
               ? formatLifeDate(
-                  viewedEntity.mark.deathYear,
-                  viewedEntity.mark.deathMonth,
-                  viewedEntity.mark.deathDay,
-                  viewedEntity.mark.deathEra,
-                  viewedEntity.mark.calendar
+                  liveUserMark.deathYear,
+                  liveUserMark.deathMonth,
+                  liveUserMark.deathDay,
+                  liveUserMark.deathEra,
+                  liveUserMark.calendar
                 )
               : '';
 
@@ -3100,14 +3163,56 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 )}
 
                 <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                  {isUser ? (
-                    <div className="flex items-center gap-1">
+                  {liveUserMark ? (
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const nextVal = !appliedToBook;
+                          await onUpdateEntityMark(liveUserMark.id, {
+                            category: liveUserMark.category,
+                            domainMode: liveUserMark.domainMode,
+                            name: liveUserMark.name,
+                            subLabel: liveUserMark.subLabel,
+                            role: liveUserMark.role,
+                            bio: liveUserMark.bio,
+                            calendar: liveUserMark.calendar,
+                            calendarDetail: liveUserMark.calendarDetail,
+                            birthEra: liveUserMark.birthEra,
+                            birthYear: liveUserMark.birthYear,
+                            birthMonth: liveUserMark.birthMonth,
+                            birthDay: liveUserMark.birthDay,
+                            deathEra: liveUserMark.deathEra,
+                            deathYear: liveUserMark.deathYear,
+                            deathMonth: liveUserMark.deathMonth,
+                            deathDay: liveUserMark.deathDay,
+                            courtesyName: liveUserMark.courtesyName,
+                            applyToBook: nextVal,
+                          });
+                          setViewedEntity({
+                            source: 'user',
+                            mark: { ...liveUserMark, applyToBook: nextVal },
+                          });
+                        }}
+                        title={
+                          appliedToBook
+                            ? '当前全书自动标记同名文本，点击切换为仅当前段落'
+                            : '当前仅标记源段落，点击切换为标记到全文'
+                        }
+                        className={`px-2 py-1 rounded-lg border text-xs font-medium flex items-center gap-1 transition-colors ${
+                          appliedToBook
+                            ? 'border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <BookOpen className="w-3 h-3" />
+                        <span>{appliedToBook ? '全书标记' : '仅本段'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
-                          const mark = viewedEntity.mark;
                           setViewedEntity(null);
-                          setEntityComposer(draftFromUserEntityMark(mark));
+                          setEntityComposer(draftFromUserEntityMark(liveUserMark));
                         }}
                         className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors"
                       >
@@ -3117,7 +3222,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          const id = viewedEntity.mark.id;
+                          const id = liveUserMark.id;
                           setViewedEntity(null);
                           await onDeleteEntityMark(id);
                         }}

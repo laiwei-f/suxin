@@ -6,6 +6,7 @@ import {
   formatLifeDate,
   getPersonStatusNote,
   hasAnyLifeDate,
+  isEntityAppliedToBook,
   normalizeCalendar,
   normalizeDomainMode,
 } from '../lib/entityUtils';
@@ -41,6 +42,7 @@ export interface EntityComposerDraft {
   deathMonth: string;
   deathDay: string;
   courtesyName: string;
+  applyToBook: boolean;
 }
 
 export function createEmptyEntityDraft(
@@ -66,6 +68,7 @@ export function createEmptyEntityDraft(
     deathMonth: '',
     deathDay: '',
     courtesyName: '',
+    applyToBook: true,
     ...overrides,
   };
 }
@@ -94,6 +97,7 @@ export function draftFromUserEntityMark(mark: UserEntityMark): EntityComposerDra
     deathMonth: mark.deathMonth || '',
     deathDay: mark.deathDay || '',
     courtesyName: mark.courtesyName || '',
+    applyToBook: isEntityAppliedToBook(mark),
   };
 }
 
@@ -577,6 +581,20 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
               }
               className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
             />
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={draft.applyToBook}
+                  onChange={(e) => onChange({ ...draft, applyToBook: e.target.checked })}
+                  className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500/30"
+                />
+                <span className="font-medium">标记到全文（自动匹配本书所有同名出现）</span>
+              </label>
+              <span className="text-[10.5px] text-slate-400 shrink-0">
+                {draft.applyToBook ? '全书生效' : '仅当前段落'}
+              </span>
+            </div>
             {aiError && (
               <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{aiError}</p>
             )}

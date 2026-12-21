@@ -128,7 +128,7 @@ service cloud.firestore {
 
     function isValidEntityMark(data) {
       return data.keys().hasAll(['ownerId', 'bookId', 'chapterId', 'paragraphId', 'category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'bookId', 'chapterId', 'paragraphId', 'category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'bookId', 'chapterId', 'paragraphId', 'category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'applyToBook', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && isValidSlug(data.bookId)
@@ -151,6 +151,7 @@ service cloud.firestore {
         && data.deathMonth is string && data.deathMonth.size() <= 16
         && data.deathDay is string && data.deathDay.size() <= 16
         && data.courtesyName is string && data.courtesyName.size() <= 60
+        && (!('applyToBook' in data) || data.applyToBook is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -301,7 +302,7 @@ service cloud.firestore {
         && incoming().paragraphId == existing().paragraphId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'applyToBook', 'updatedAt']);
       allow delete: if isVerified() && isValidId(markId) && isOwner(existing().ownerId);
     }
 

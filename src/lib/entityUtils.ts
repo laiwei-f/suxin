@@ -350,3 +350,20 @@ export function hasAnyLifeDate(
       mark.deathDay?.trim()
   );
 }
+
+/**
+ * Determines whether a user entity card highlights all matching occurrences across the entire book.
+ * Legacy marks without an explicit flag default to book-wide matching for 2+ character names
+ * to avoid accidentally highlighting single common characters everywhere.
+ */
+export function isEntityAppliedToBook(
+  mark: Pick<UserEntityMark, 'applyToBook' | 'name'>
+): boolean {
+  if (typeof mark.applyToBook === 'boolean') return mark.applyToBook;
+  return mark.name.trim().length >= 2;
+}
+
+export function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
