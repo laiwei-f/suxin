@@ -348,6 +348,47 @@
         }
       },
       "required": ["ownerId", "bookId", "chapterId", "paragraphId", "category", "domainMode", "name", "subLabel", "role", "bio", "calendar", "calendarDetail", "birthEra", "birthYear", "birthMonth", "birthDay", "deathEra", "deathYear", "deathMonth", "deathDay", "courtesyName", "createdAt", "updatedAt"]
+    },
+    "ParagraphTranslation": {
+      "title": "ParagraphTranslation",
+      "description": "User-authored or edited translation attached to a specific paragraph.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "paragraphId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bookId", "chapterId", "paragraphId", "content", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -378,6 +419,10 @@
     "/entityMarks/{markId}": {
       "schema": { "$ref": "#/entities/EntityMark" },
       "description": "User-annotated person and place entity markers and detail cards."
+    },
+    "/paragraphTranslations/{translationId}": {
+      "schema": { "$ref": "#/entities/ParagraphTranslation" },
+      "description": "User-authored or edited vernacular translations for specific reading paragraphs."
     }
   }
 }

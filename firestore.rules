@@ -155,6 +155,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidParagraphTranslation(data) {
+      return data.keys().hasAll(['ownerId', 'bookId', 'chapterId', 'paragraphId', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'bookId', 'chapterId', 'paragraphId', 'content', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidSlug(data.bookId)
+        && isValidSlug(data.chapterId)
+        && isValidSlug(data.paragraphId)
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. User Preferences (Strict PII/Owner Isolation, No List)
@@ -290,6 +303,27 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'updatedAt']);
       allow delete: if isVerified() && isValidId(markId) && isOwner(existing().ownerId);
+    }
+
+    // 7. User Paragraph Translations
+    match /paragraphTranslations/{translationId} {
+      allow get: if isValidId(translationId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(translationId)
+        && isValidParagraphTranslation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(translationId)
+        && isOwner(existing().ownerId)
+        && isValidParagraphTranslation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().bookId == existing().bookId
+        && incoming().chapterId == existing().chapterId
+        && incoming().paragraphId == existing().paragraphId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(translationId) && isOwner(existing().ownerId);
     }
 
     // Startup connection check doc (read-only ping)

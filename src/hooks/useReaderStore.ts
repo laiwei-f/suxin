@@ -55,6 +55,7 @@ import {
   HighlightColor,
   ReaderPreferences,
   UserEntityMark,
+  UserParagraphTranslation,
 } from '../types/reader';
 import {
   normalizeCalendar,
@@ -65,6 +66,7 @@ const LS_KEYS = {
   annotations: 'suxin_annotations_v1',
   bookmarks: 'suxin_bookmarks_v1',
   entityMarks: 'suxin_entity_marks_v1',
+  translations: 'suxin_translations_v1',
   aiHistory: 'suxin_ai_history_v1',
   prefs: 'suxin_prefs_v1',
 };
@@ -119,6 +121,9 @@ export function useReaderStore() {
   );
   const [entityMarks, setEntityMarks] = useState<UserEntityMark[]>(() =>
     readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, [])
+  );
+  const [paragraphTranslations, setParagraphTranslations] = useState<UserParagraphTranslation[]>(() =>
+    readLocal<UserParagraphTranslation[]>(LS_KEYS.translations, [])
   );
   const [customBooks, setCustomBooks] = useState<BookData[]>([]);
   const [aiHistory, setAiHistory] = useState<AiHistoryEntry[]>(() =>
@@ -188,6 +193,19 @@ export function useReaderStore() {
   useEffect(() => {
     if (!user) {
       try {
+        localStorage.setItem(LS_KEYS.translations, JSON.stringify(paragraphTranslations));
+      } catch {
+        // ignore
+      }
+      if (isTauriRuntime() && desktopReady) {
+        void writeDesktopJson('paragraph_translations.json', paragraphTranslations);
+      }
+    }
+  }, [desktopReady, paragraphTranslations, user]);
+
+  useEffect(() => {
+    if (!user) {
+      try {
         localStorage.setItem(LS_KEYS.aiHistory, JSON.stringify(aiHistory));
       } catch {
         // ignore
@@ -220,10 +238,11 @@ export function useReaderStore() {
             const dir = await getDesktopDataDir();
             setDesktopDataDir(dir);
 
-            const [diskAnn, diskBm, diskEnt, diskAi, diskPrefs] = await Promise.all([
+            const [diskAnn, diskBm, diskEnt, diskTr, diskAi, diskPrefs] = await Promise.all([
               readDesktopJsonOptional<AnnotationItem[]>('annotations.json'),
               readDesktopJsonOptional<BookmarkItem[]>('bookmarks.json'),
               readDesktopJsonOptional<UserEntityMark[]>('entity_marks.json'),
+              readDesktopJsonOptional<UserParagraphTranslation[]>('paragraph_translations.json'),
               readDesktopJsonOptional<AiHistoryEntry[]>('ai_history.json'),
               readDesktopJsonOptional<ReaderPreferences>('prefs.json'),
             ]);
@@ -253,6 +272,14 @@ export function useReaderStore() {
               const initEnt = readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, []);
               setEntityMarks(initEnt);
               await writeDesktopJson('entity_marks.json', initEnt);
+            }
+
+            if (Array.isArray(diskTr)) {
+              setParagraphTranslations(diskTr);
+            } else {
+              const initTr = readLocal<UserParagraphTranslation[]>(LS_KEYS.translations, []);
+              setParagraphTranslations(initTr);
+              await writeDesktopJson('paragraph_translations.json', initTr);
             }
 
             if (Array.isArray(diskAi)) {
@@ -298,6 +325,7 @@ export function useReaderStore() {
       setAnnotations(readLocal<AnnotationItem[]>(LS_KEYS.annotations, DEFAULT_STARTER_ANNOTATIONS));
       setBookmarks(readLocal<BookmarkItem[]>(LS_KEYS.bookmarks, []));
       setEntityMarks(readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, []));
+      setParagraphTranslations(readLocal<UserParagraphTranslation[]>(LS_KEYS.translations, []));
       setAiHistory(readLocal<AiHistoryEntry[]>(LS_KEYS.aiHistory, []));
       loadLocalCustomBooks().then((loaded) => setCustomBooks(loaded));
       return;
@@ -422,6 +450,30 @@ export function useReaderStore() {
       }
     );
 
+    const trQ = query(collection(db, 'paragraphTranslations'), where('ownerId', '==', uid), limit(300));
+    const unsubTr = onSnapshot(
+      trQ,
+      (snap) => {
+        const items: UserParagraphTranslation[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || uid),
+            bookId: String(data.bookId || ''),
+            chapterId: String(data.chapterId || ''),
+            paragraphId: String(data.paragraphId || ''),
+            content: String(data.content || ''),
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setParagraphTranslations(items);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'paragraphTranslations');
+      }
+    );
+
     // Load custom books + chapters once (merge Firestore + full IndexedDB copy so large books never truncate)
     (async () => {
       const parseChNum = (id: string) => {
@@ -542,6 +594,7 @@ export function useReaderStore() {
       unsubBm();
       unsubAi();
       unsubEnt();
+      unsubTr();
     };
   }, [authReady, user?.uid]);
 
@@ -1008,6 +1061,99 @@ export function useReaderStore() {
     [user]
   );
 
+  const upsertParagraphTranslation = useCallback(
+    async (bookId: string, chapterId: string, paragraphId: string, content: string) => {
+      const sBook = sanitizeSlug(bookId);
+      const sChap = sanitizeSlug(chapterId);
+      const sPara = sanitizeSlug(paragraphId);
+      const cleanContent = content.trim().slice(0, 4000);
+      const existing = paragraphTranslations.find(
+        (t) => t.bookId === sBook && t.chapterId === sChap && t.paragraphId === sPara
+      );
+      const docId = existing?.id || `${sBook}__${sChap}__${sPara}`.slice(0, 120);
+
+      if (!cleanContent) {
+        if (!existing) return;
+        if (!user?.uid) {
+          setParagraphTranslations((prev) => prev.filter((t) => t.id !== docId));
+          return;
+        }
+        try {
+          await deleteDoc(doc(db, 'paragraphTranslations', docId));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `paragraphTranslations/${docId}`);
+        }
+        return;
+      }
+
+      if (!user?.uid) {
+        const now = Date.now();
+        setParagraphTranslations((prev) => {
+          const rest = prev.filter((t) => t.id !== docId);
+          return [
+            {
+              id: docId,
+              ownerId: 'guest',
+              bookId: sBook,
+              chapterId: sChap,
+              paragraphId: sPara,
+              content: cleanContent,
+              createdAtMs: existing?.createdAtMs || now,
+              updatedAtMs: now,
+            },
+            ...rest,
+          ];
+        });
+        return;
+      }
+
+      const path = `paragraphTranslations/${docId}`;
+      try {
+        if (existing) {
+          await updateDoc(doc(db, 'paragraphTranslations', docId), {
+            content: cleanContent,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(doc(db, 'paragraphTranslations', docId), {
+            ownerId: user.uid,
+            bookId: sBook,
+            chapterId: sChap,
+            paragraphId: sPara,
+            content: cleanContent,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [paragraphTranslations, user]
+  );
+
+  const deleteParagraphTranslation = useCallback(
+    async (bookId: string, chapterId: string, paragraphId: string) => {
+      const sBook = sanitizeSlug(bookId);
+      const sChap = sanitizeSlug(chapterId);
+      const sPara = sanitizeSlug(paragraphId);
+      const existing = paragraphTranslations.find(
+        (t) => t.bookId === sBook && t.chapterId === sChap && t.paragraphId === sPara
+      );
+      const docId = existing?.id || `${sBook}__${sChap}__${sPara}`.slice(0, 120);
+      if (!user?.uid) {
+        setParagraphTranslations((prev) => prev.filter((t) => t.id !== docId));
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'paragraphTranslations', docId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `paragraphTranslations/${docId}`);
+      }
+    },
+    [paragraphTranslations, user]
+  );
+
   const addCustomBook = useCallback(
     async (input: {
       title: string;
@@ -1312,6 +1458,7 @@ export function useReaderStore() {
           !user ? writeDesktopJson('annotations.json', annotations) : Promise.resolve(),
           !user ? writeDesktopJson('bookmarks.json', bookmarks) : Promise.resolve(),
           !user ? writeDesktopJson('entity_marks.json', entityMarks) : Promise.resolve(),
+          !user ? writeDesktopJson('paragraph_translations.json', paragraphTranslations) : Promise.resolve(),
           !user ? writeDesktopJson('ai_history.json', aiHistory) : Promise.resolve(),
         ]);
 
@@ -1355,7 +1502,7 @@ export function useReaderStore() {
       setSyncNotice('缓存清理已完成');
       window.setTimeout(() => setSyncNotice(null), 3000);
     }
-  }, [aiHistory, annotations, bookmarks, entityMarks, prefs, user]);
+  }, [aiHistory, annotations, bookmarks, entityMarks, paragraphTranslations, prefs, user]);
 
   const allBooks: BookData[] = [...BUILTIN_BOOKS, ...customBooks];
 
@@ -1375,6 +1522,7 @@ export function useReaderStore() {
     annotations,
     bookmarks,
     entityMarks,
+    paragraphTranslations,
     aiHistory,
     prefs,
     updatePreferences,
@@ -1385,6 +1533,8 @@ export function useReaderStore() {
     addEntityMark,
     updateEntityMark,
     deleteEntityMark,
+    upsertParagraphTranslation,
+    deleteParagraphTranslation,
     addCustomBook,
     deleteCustomBook,
     saveAiHistory,

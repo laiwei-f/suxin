@@ -9,6 +9,7 @@ import {
   Download,
   Edit3,
   GitFork,
+  Languages,
   MapPin,
   Maximize2,
   MessageSquarePlus,
@@ -46,8 +47,10 @@ import {
   HighlightColor,
   ParagraphData,
   ReaderPreferences,
+  ScholarNote,
   TextSegment,
   UserEntityMark,
+  UserParagraphTranslation,
 } from '../types/reader';
 import {
   createEmptyEntityDraft,
@@ -126,6 +129,18 @@ interface ReadingCanvasProps {
     }
   ) => Promise<void>;
   onDeleteEntityMark: (id: string) => Promise<void>;
+  paragraphTranslations: UserParagraphTranslation[];
+  onSaveParagraphTranslation: (
+    bookId: string,
+    chapterId: string,
+    paragraphId: string,
+    content: string
+  ) => Promise<void>;
+  onDeleteParagraphTranslation: (
+    bookId: string,
+    chapterId: string,
+    paragraphId: string
+  ) => Promise<void>;
   tocOpen: boolean;
   onToggleToc: () => void;
   assistantOpen: boolean;
@@ -605,7 +620,7 @@ type ViewedEntity =
   | { source: 'builtin'; entity: EntityInfo }
   | { source: 'user'; mark: UserEntityMark };
 
-const MARGINALIA_CARD_ANCHOR_Y = 20;
+const MARGINALIA_CARD_ANCHOR_Y = 16;
 
 interface LeaderLineCoords {
   x1: number;
@@ -669,12 +684,31 @@ interface StackedCardEntry {
   node: React.ReactNode;
 }
 
-const FANNED_PEEK_STEP = 38;
+const FANNED_PEEK_STEP = 28;
+const FANNED_MAX_X_SHIFT = 56;
+const FANNED_IDEAL_X_STEP = 14;
 
 /**
- * Fanned index-card stack scoped to a SINGLE paragraph row.
- * Cards overlap neatly with peeking header strips while pushing the row height just enough
- * so the left paragraph spacing expands proportionally and echoes its own annotations.
+ * Strip lightweight markdown syntax into a crisp single-line plain-text preview
+ * so stacked marginalia cards stay compact and readable without broken markers.
+ */
+function toSingleLinePreview(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*([-*+]|\d+[.)])\s+/gm, '')
+    .replace(/(\*\*|__|\*|_|~~|`)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Compact diagonal-staggered index-card stack scoped to a SINGLE paragraph row.
+ * Cards overlap tightly with peeking header rows and a subtle horizontal cascade
+ * (capped so cards never squeeze thin or overflow) while expanding row height naturally.
  */
 const ParagraphCardStack: React.FC<{
   items: StackedCardEntry[];
@@ -682,10 +716,15 @@ const ParagraphCardStack: React.FC<{
 }> = ({ items, peekStep = FANNED_PEEK_STEP }) => {
   const stackRef = useRef<HTMLDivElement>(null);
   const [minHeight, setMinHeight] = useState<number>(() =>
-    items.length <= 1 ? 0 : (items.length - 1) * peekStep + 132
+    items.length <= 1 ? 0 : (items.length - 1) * peekStep + 56
   );
 
   const itemsKey = items.map((i) => i.key).join('|');
+  const xStep =
+    items.length <= 1
+      ? 0
+      : Math.min(FANNED_IDEAL_X_STEP, Math.floor(FANNED_MAX_X_SHIFT / (items.length - 1)));
+  const maxOffset = items.length <= 1 ? 0 : (items.length - 1) * xStep;
 
   useEffect(() => {
     if (items.length <= 1) {
@@ -729,34 +768,40 @@ const ParagraphCardStack: React.FC<{
 
   if (items.length === 0) return null;
   if (items.length === 1) {
-    return <div className="space-y-2">{items[0].node}</div>;
+    return <div className="space-y-1.5">{items[0].node}</div>;
   }
 
   return (
     <>
-      {/* Desktop: fanned overlapping stack whose measured minHeight naturally expands this paragraph row */}
+      {/* Desktop: compact diagonal-staggered stack (downward + gentle rightward shift) */}
       <div
         ref={stackRef}
         style={{ minHeight }}
         className="hidden lg:block relative w-full"
       >
-        {items.map((item, idx) => (
-          <div
-            key={item.key}
-            data-stack-slot={idx}
-            style={{
-              top: idx * peekStep,
-              zIndex: item.isFocused ? 40 : 10 + Math.min(idx, 18),
-            }}
-            className="absolute left-0 right-0 transition-[box-shadow] duration-150"
-          >
-            {item.node}
-          </div>
-        ))}
+        {items.map((item, idx) => {
+          const leftOffset = idx * xStep;
+          const rightOffset = Math.max(0, maxOffset - leftOffset);
+          return (
+            <div
+              key={item.key}
+              data-stack-slot={idx}
+              style={{
+                top: idx * peekStep,
+                left: leftOffset,
+                right: rightOffset,
+                zIndex: item.isFocused ? 40 : 10 + Math.min(idx, 18),
+              }}
+              className="absolute transition-[box-shadow] duration-150"
+            >
+              {item.node}
+            </div>
+          );
+        })}
       </div>
 
       {/* Mobile: clean normal vertical stack below paragraph */}
-      <div className="lg:hidden space-y-2">
+      <div className="lg:hidden space-y-1.5">
         {items.map((item) => (
           <React.Fragment key={item.key}>{item.node}</React.Fragment>
         ))}
@@ -782,6 +827,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   onAddEntityMark,
   onUpdateEntityMark,
   onDeleteEntityMark,
+  paragraphTranslations,
+  onSaveParagraphTranslation,
+  onDeleteParagraphTranslation,
   tocOpen,
   onToggleToc,
   assistantOpen,
@@ -830,25 +878,42 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   const [copiedAnnId, setCopiedAnnId] = useState<string | null>(null);
 
   const [focusedAnnId, setFocusedAnnId] = useState<string | null>(focusedAnnotationId || null);
+  const [focusedScholarId, setFocusedScholarId] = useState<string | null>(null);
+  const [viewedScholarNote, setViewedScholarNote] = useState<{
+    note: ScholarNote;
+    paragraphText: string;
+    paragraphId: string;
+  } | null>(null);
+  const [copiedScholarId, setCopiedScholarId] = useState<string | null>(null);
+  const [editingTranslationParaId, setEditingTranslationParaId] = useState<string | null>(null);
+  const [translationDraft, setTranslationDraft] = useState('');
+  const [savingTranslation, setSavingTranslation] = useState(false);
+  const [showBuiltinTrByPara, setShowBuiltinTrByPara] = useState<Record<string, boolean>>({});
   const [leaderLine, setLeaderLine] = useState<LeaderLineCoords | null>(null);
 
   useEffect(() => {
     setSelectionPopover(null);
     setViewedEntity(null);
     setViewedAnnotation(null);
+    setViewedScholarNote(null);
     setEntityComposer(null);
+    setEditingTranslationParaId(null);
     setFocusedAnnId(focusedAnnotationId || null);
+    setFocusedScholarId(null);
     if (!focusedAnnotationId) setLeaderLine(null);
   }, [chapter.id, focusedAnnotationId]);
 
   useEffect(() => {
-    if (!viewedAnnotation) return;
+    if (!viewedAnnotation && !viewedScholarNote) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setViewedAnnotation(null);
+      if (e.key === 'Escape') {
+        setViewedAnnotation(null);
+        setViewedScholarNote(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewedAnnotation]);
+  }, [viewedAnnotation, viewedScholarNote]);
 
   useEffect(() => {
     if (focusedAnnotationId) {
@@ -1120,12 +1185,28 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     return map;
   }, [bookmarks, book.id, chapter.id]);
 
+  const userTranslationsByPara = useMemo(() => {
+    const map: Record<string, UserParagraphTranslation> = {};
+    for (const tr of paragraphTranslations) {
+      if (tr.bookId === book.id && tr.chapterId === chapter.id) {
+        map[tr.paragraphId] = tr;
+      }
+    }
+    return map;
+  }, [paragraphTranslations, book.id, chapter.id]);
+
   const chapterHasTranslations = useMemo(
-    () => chapter.paragraphs.some((p) => isMeaningfulTranslation(p.translation)),
-    [chapter.paragraphs]
+    () =>
+      chapter.paragraphs.some(
+        (p) =>
+          isMeaningfulTranslation(p.translation) ||
+          Boolean(userTranslationsByPara[p.id]?.content)
+      ),
+    [chapter.paragraphs, userTranslationsByPara]
   );
 
   const chapterHasSideColumn = useMemo(() => {
+    if (editingTranslationParaId) return true;
     if (chapterHasTranslations && prefs.showTranslation) return true;
     const hasParaAnn = chapter.paragraphs.some(
       (p) => (annotationsByPara[p.id] || []).length > 0
@@ -1148,11 +1229,34 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     annotationsByPara,
     chapter.paragraphs,
     chapterHasTranslations,
+    editingTranslationParaId,
     expandedComments,
     expandedScholarNotes,
     prefs.showInlineNotes,
     prefs.showTranslation,
   ]);
+
+  const openTranslationEditor = (p: ParagraphData) => {
+    const existing = userTranslationsByPara[p.id]?.content;
+    const builtin = isMeaningfulTranslation(p.translation) ? p.translation : '';
+    setTranslationDraft(existing ?? builtin ?? '');
+    setEditingTranslationParaId(p.id);
+    if (!prefs.showTranslation) {
+      onUpdatePrefs({ showTranslation: true });
+    }
+  };
+
+  const handleSaveTranslationDraft = async (paragraphId: string) => {
+    if (savingTranslation) return;
+    setSavingTranslation(true);
+    try {
+      await onSaveParagraphTranslation(book.id, chapter.id, paragraphId, translationDraft);
+      setEditingTranslationParaId(null);
+      setTranslationDraft('');
+    } finally {
+      setSavingTranslation(false);
+    }
+  };
 
   // Compute SVG connector coordinates relative to contentWrapperRef (scroll-proof & exact to quote)
   useEffect(() => {
@@ -1293,11 +1397,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       : ann.tags;
     const isFocused = focusedAnnId === ann.id;
     const isJumpMatch = isFocused && focusedAnnotationId === ann.id;
-    const isDimmed = Boolean(focusedAnnId && !isFocused);
-    const isLongNote = Boolean(
+    const isDimmed = Boolean((focusedAnnId && !isFocused) || focusedScholarId);
+    const notePreview = ann.note ? toSingleLinePreview(ann.note) : '';
+    const hasMoreDetail = Boolean(
       ann.note &&
-        (ann.note.length > (compact ? 95 : 130) ||
-          ann.note.split(/\r?\n/).length > (compact ? 3 : 4))
+        (notePreview.length > (compact ? 22 : 34) || /\r?\n/.test(ann.note))
     );
     return (
       <div
@@ -1305,6 +1409,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         data-ann-card={ann.id}
         onClick={(e) => {
           e.stopPropagation();
+          setFocusedScholarId(null);
           setFocusedAnnId((prev) => (prev === ann.id ? null : ann.id));
         }}
         onDoubleClick={(e) => {
@@ -1313,121 +1418,111 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         }}
         title="单击显示定位引导线，双击查看批注详情"
         className={`group/card rounded-xl border ${
-          compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
+          compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
         } cursor-pointer transition-[border-color,box-shadow] duration-150 ${style.card} ${
           isFocused
             ? style.focusRing
             : isDimmed
               ? 'border-slate-200/80 dark:border-slate-800/80 shadow-none hover:shadow-md'
-              : 'shadow-[0_-2px_8px_rgba(15,23,42,0.05)] hover:shadow-md'
+              : 'shadow-[0_-1px_6px_rgba(15,23,42,0.05)] hover:shadow-md'
         }`}
       >
         <div
           className={`transition-opacity duration-150 ${
-            isDimmed ? 'opacity-35 group-hover/card:opacity-95' : 'opacity-100'
+            isDimmed ? 'opacity-40 group-hover/card:opacity-95' : 'opacity-100'
           }`}
         >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
-            {style.isAi ? (
-              <Sparkles className="w-3 h-3 text-violet-600 dark:text-violet-400 shrink-0" />
-            ) : (
-              <span className={`w-2 h-2 rounded-full ${style.dot}`} />
-            )}
-            <span className={style.badge}>{style.title}</span>
-            {isJumpMatch && (
-              <span className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-medium">
-                回溯定位
-              </span>
-            )}
-            {displayTags.length > 0 && (
-              <span className="text-slate-400 font-normal">
-                · {displayTags.join(' · ')}
-              </span>
-            )}
-          </div>
-          <div
-            onClick={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            className="flex items-center gap-0.5 shrink-0"
-          >
-            <button
-              type="button"
-              onClick={() => setViewedAnnotation(ann)}
-              title="批注详情"
-              className="p-0.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
-            >
-              <Maximize2 className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setComposer({
-                  mode: 'edit',
-                  annotationId: ann.id,
-                  paragraphId,
-                  quote: ann.quote,
-                  note: ann.note,
-                  color: ann.color,
-                  tagsInput: ann.tags.join(' '),
-                })
-              }
-              title="编辑批注"
-              className="p-0.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
-            >
-              <Edit3 className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onDeleteAnnotation(ann.id)}
-              title="删除批注"
-              className="p-0.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-
-        {ann.quote && (
-          <div
-            className={`mt-1 rounded-lg bg-white/65 dark:bg-slate-900/45 px-2 ${
-              compact ? 'py-1 text-[11.5px] line-clamp-1' : 'py-1.5 text-[12px] line-clamp-2'
-            } font-classical text-slate-500 dark:text-slate-400`}
-          >
-            “{ann.quote}”
-          </div>
-        )}
-        {ann.note && (
-          <div className="mt-1 font-sans">
-            <div
-              className={
-                isLongNote
-                  ? `${compact ? 'max-h-[72px]' : 'max-h-[96px]'} overflow-hidden [mask-image:linear-gradient(to_bottom,black_62%,transparent_100%)]`
-                  : ''
-              }
-            >
-              <MarkdownContent
-                content={ann.note}
-                size={compact ? 'xs' : 'sm'}
-                className="text-slate-800 dark:text-slate-100"
-              />
+          {/* Row 1: type badge + inline quote chip + hover/focus actions */}
+          <div className="flex items-center justify-between gap-1.5 min-h-[19px]">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 text-[11px] font-medium">
+              {style.isAi ? (
+                <Sparkles className="w-3 h-3 text-violet-600 dark:text-violet-400 shrink-0" />
+              ) : (
+                <span className={`w-2 h-2 rounded-full shrink-0 ${style.dot}`} />
+              )}
+              <span className={`shrink-0 ${style.badge}`}>{style.title}</span>
+              {isJumpMatch && (
+                <span className="shrink-0 px-1 py-0 rounded bg-blue-600 text-white text-[9.5px] leading-[15px] font-medium">
+                  回溯
+                </span>
+              )}
+              {ann.quote && (
+                <span className="min-w-0 truncate px-1.5 rounded bg-white/75 dark:bg-slate-900/50 text-[10.5px] leading-[17px] font-classical font-normal text-slate-500 dark:text-slate-400">
+                  “{ann.quote}”
+                </span>
+              )}
+              {!ann.quote && displayTags.length > 0 && (
+                <span className="min-w-0 truncate text-[10.5px] text-slate-400 font-normal">
+                  · {displayTags[0]}
+                </span>
+              )}
             </div>
-            {isLongNote && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className={`flex items-center gap-0.5 shrink-0 transition-opacity duration-150 ${
+                isFocused ? 'opacity-100' : 'opacity-0 group-hover/card:opacity-100'
+              }`}
+            >
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setViewedAnnotation(ann);
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-                className={`mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium hover:underline ${style.badge}`}
+                onClick={() => setViewedAnnotation(ann)}
+                title="批注详情"
+                className="p-0.5 rounded-md text-slate-400 hover:text-blue-600 hover:bg-white/85 dark:hover:bg-slate-800 transition-colors"
               >
-                <span>批注详情 · 查看全部</span>
-                <ChevronRight className="w-3 h-3" />
+                <Maximize2 className="w-3 h-3" />
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() =>
+                  setComposer({
+                    mode: 'edit',
+                    annotationId: ann.id,
+                    paragraphId,
+                    quote: ann.quote,
+                    note: ann.note,
+                    color: ann.color,
+                    tagsInput: ann.tags.join(' '),
+                  })
+                }
+                title="编辑批注"
+                className="p-0.5 rounded-md text-slate-400 hover:text-blue-600 hover:bg-white/85 dark:hover:bg-slate-800 transition-colors"
+              >
+                <Edit3 className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onDeleteAnnotation(ann.id)}
+                title="删除批注"
+                className="p-0.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-white/85 dark:hover:bg-slate-800 transition-colors"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
           </div>
-        )}
+
+          {/* Row 2: single-line content preview + inline detail trigger */}
+          {notePreview && (
+            <div className="mt-0.5 flex items-center gap-1.5 min-w-0 font-sans">
+              <p className="min-w-0 flex-1 truncate text-[12px] leading-[1.45] text-slate-700 dark:text-slate-200">
+                {notePreview}
+              </p>
+              {hasMoreDetail && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setViewedAnnotation(ann);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className={`shrink-0 inline-flex items-center gap-0.5 text-[10.5px] font-medium hover:underline ${style.badge}`}
+                >
+                  <span>详情</span>
+                  <ChevronRight className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1636,6 +1731,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         ref={containerRef}
         onClick={() => {
           if (focusedAnnId) setFocusedAnnId(null);
+          if (focusedScholarId) setFocusedScholarId(null);
           if (focusedEntityTarget) onClearFocusedEntity?.();
         }}
         className="flex-1 overflow-y-auto relative"
@@ -2004,8 +2100,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               (sn) => expandedScholarNotes[sn.id] || prefs.showInlineNotes
             );
 
-            const meaningfulTranslation = isMeaningfulTranslation(p.translation) ? p.translation : '';
-            const showDualColumn = prefs.showTranslation && Boolean(meaningfulTranslation);
+            const builtinTranslation = isMeaningfulTranslation(p.translation) ? p.translation : '';
+            const userTranslation = userTranslationsByPara[p.id];
+            const isEditingTr = editingTranslationParaId === p.id;
+            const showBuiltinOverride = Boolean(showBuiltinTrByPara[p.id]);
+            const hasDisplayTranslation = Boolean(userTranslation?.content || builtinTranslation);
+            const showDualColumn = isEditingTr || (prefs.showTranslation && hasDisplayTranslation);
 
             const hasSideNotes = paraAnnotations.length > 0 || visibleScholarNotes.length > 0;
             const hasSideItems = showDualColumn || hasSideNotes;
@@ -2015,29 +2115,108 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             );
 
             const stackedSideEntries: StackedCardEntry[] = [
-              ...visibleScholarNotes.map((sn) => ({
-                key: `sn-${sn.id}`,
-                isFocused: false,
-                node: (
-                  <div className="group/card rounded-xl border border-slate-200/90 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-900 p-2.5 shadow-[0_-2px_8px_rgba(15,23,42,0.04)] transition-shadow">
+              ...visibleScholarNotes.map((sn) => {
+                const isScholarFocused = focusedScholarId === sn.id;
+                const isScholarDimmed = Boolean(
+                  (focusedScholarId && !isScholarFocused) || focusedAnnId
+                );
+                const scholarPreview = toSingleLinePreview(sn.content || '');
+                const hasMoreScholar = Boolean(
+                  sn.content && (scholarPreview.length > 22 || /\r?\n/.test(sn.content))
+                );
+                return {
+                  key: `sn-${sn.id}`,
+                  isFocused: isScholarFocused,
+                  node: (
                     <div
-                      className={`space-y-1 transition-opacity duration-150 ${
-                        focusedAnnId ? 'opacity-35 group-hover/card:opacity-95' : 'opacity-100'
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFocusedAnnId(null);
+                        setFocusedScholarId((prev) => (prev === sn.id ? null : sn.id));
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setViewedScholarNote({
+                          note: sn,
+                          paragraphText: p.originalText || '',
+                          paragraphId: p.id,
+                        });
+                      }}
+                      title="单击置顶查看，双击打开注释详情"
+                      className={`group/card rounded-xl border bg-[#F8FAFC] dark:bg-slate-900 px-2.5 py-1.5 cursor-pointer transition-[border-color,box-shadow] duration-150 ${
+                        isScholarFocused
+                          ? 'border-amber-400/90 dark:border-amber-600 ring-[1.5px] ring-amber-400/70 shadow-lg'
+                          : isScholarDimmed
+                            ? 'border-slate-200/80 dark:border-slate-800/80 shadow-none hover:shadow-md'
+                            : 'border-slate-200/90 dark:border-slate-700 shadow-[0_-1px_6px_rgba(15,23,42,0.04)] hover:shadow-md'
                       }`}
                     >
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                        <span className="font-semibold text-slate-700 dark:text-slate-200">
-                          {sn.source} · {sn.title}
-                        </span>
-                        <span>{sn.author}</span>
+                      <div
+                        className={`transition-opacity duration-150 ${
+                          isScholarDimmed ? 'opacity-40 group-hover/card:opacity-95' : 'opacity-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5 min-h-[19px] text-[11px] text-slate-500 dark:text-slate-400">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                            <span className="min-w-0 truncate font-semibold text-slate-700 dark:text-slate-200">
+                              {sn.source} · {sn.title}
+                            </span>
+                            {sn.author && (
+                              <span className="shrink-0 text-[10.5px] text-slate-400 font-normal">
+                                {sn.author}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setViewedScholarNote({
+                                note: sn,
+                                paragraphText: p.originalText || '',
+                                paragraphId: p.id,
+                              });
+                            }}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            title="查看注释详情"
+                            className={`p-0.5 rounded-md text-slate-400 hover:text-amber-600 hover:bg-white/85 dark:hover:bg-slate-800 transition-opacity duration-150 shrink-0 ${
+                              isScholarFocused ? 'opacity-100' : 'opacity-0 group-hover/card:opacity-100'
+                            }`}
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                        {scholarPreview && (
+                          <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                            <p className="min-w-0 flex-1 truncate text-[12px] leading-[1.45] text-slate-600 dark:text-slate-300">
+                              {scholarPreview}
+                            </p>
+                            {hasMoreScholar && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setViewedScholarNote({
+                                    note: sn,
+                                    paragraphText: p.originalText || '',
+                                    paragraphId: p.id,
+                                  });
+                                }}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                className="shrink-0 inline-flex items-center gap-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-400 hover:underline"
+                              >
+                                <span>详情</span>
+                                <ChevronRight className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                        {sn.content}
-                      </p>
                     </div>
-                  </div>
-                ),
-              })),
+                  ),
+                };
+              }),
               ...paraAnnotations.map((ann) => ({
                 key: `ann-${ann.id}`,
                 isFocused: focusedAnnId === ann.id,
@@ -2126,6 +2305,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   >
                     <MessageSquarePlus className="w-3 h-3" />
                     <span>批注</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openTranslationEditor(p)}
+                    title={userTranslation ? '编辑本段自译文' : '在右侧为本段添加白话译文'}
+                    className={`h-6 px-2 rounded-lg flex items-center gap-1 transition-colors ${
+                      userTranslation
+                        ? 'text-teal-700 dark:text-teal-300 bg-teal-50/80 dark:bg-teal-950/40 font-medium'
+                        : 'text-slate-500 hover:text-teal-700 dark:hover:text-teal-300 hover:bg-slate-100/80 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Languages className="w-3 h-3" />
+                    <span>{userTranslation ? '改译文' : '译文'}</span>
                   </button>
 
                   <button
@@ -2328,13 +2521,132 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                         hasSideItems ? 'mt-2.5 lg:mt-0 space-y-2' : ''
                       }`}
                     >
-                      {showDualColumn && (
+                      {isEditingTr ? (
                         <div
-                          onMouseUp={() => handleMouseUp(p.id)}
-                          className={`text-slate-600 dark:text-slate-300 select-text ${translationFontClass}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="rounded-xl border border-teal-300/90 dark:border-teal-700 bg-teal-50/60 dark:bg-teal-950/30 p-2.5 space-y-2"
                         >
-                          {meaningfulTranslation}
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="inline-flex items-center gap-1 font-medium text-teal-700 dark:text-teal-300">
+                              <Languages className="w-3 h-3" />
+                              <span>{userTranslation ? '编辑本段译文' : '添加本段译文'}</span>
+                            </span>
+                            <span className="text-[10px] text-slate-400">Ctrl/⌘ + Enter 保存</span>
+                          </div>
+                          <textarea
+                            autoFocus
+                            rows={3}
+                            value={translationDraft}
+                            onChange={(e) => setTranslationDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveTranslationDraft(p.id);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setEditingTranslationParaId(null);
+                                setTranslationDraft('');
+                              }
+                            }}
+                            placeholder="在这里输入这段的白话译文或释译…"
+                            className="w-full rounded-lg border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500"
+                          />
+                          <div className="flex items-center justify-between gap-2">
+                            {userTranslation ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setEditingTranslationParaId(null);
+                                  setTranslationDraft('');
+                                  await onDeleteParagraphTranslation(book.id, chapter.id, p.id);
+                                }}
+                                className="px-2 py-1 rounded-lg text-[11px] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-1 transition-colors"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{builtinTranslation ? '恢复原译' : '删除译文'}</span>
+                              </button>
+                            ) : (
+                              <div />
+                            )}
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingTranslationParaId(null);
+                                  setTranslationDraft('');
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-50"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingTranslation}
+                                onClick={() => void handleSaveTranslationDraft(p.id)}
+                                className="px-3 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-[11px] font-medium transition-colors"
+                              >
+                                {savingTranslation ? '保存中…' : '保存译文'}
+                              </button>
+                            </div>
+                          </div>
                         </div>
+                      ) : (
+                        showDualColumn && (
+                          <div className="group/tr relative space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              {userTranslation ? (
+                                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-teal-700 dark:text-teal-300">
+                                  <Languages className="w-3 h-3" />
+                                  <span>自译</span>
+                                </span>
+                              ) : (
+                                <span />
+                              )}
+                              <div className="flex items-center gap-1 opacity-0 group-hover/tr:opacity-100 focus-within:opacity-100 transition-opacity">
+                                {userTranslation && builtinTranslation && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setShowBuiltinTrByPara((prev) => ({
+                                        ...prev,
+                                        [p.id]: !prev[p.id],
+                                      }));
+                                    }}
+                                    className="px-1.5 py-0.5 rounded-md text-[10.5px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                  >
+                                    {showBuiltinOverride ? '收起原译' : '查看原译'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openTranslationEditor(p);
+                                  }}
+                                  title={userTranslation ? '编辑自译文' : '修订/重写本段译文'}
+                                  className="p-0.5 rounded-md text-slate-400 hover:text-teal-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                            <div
+                              onMouseUp={() => handleMouseUp(p.id)}
+                              className={`text-slate-600 dark:text-slate-300 select-text whitespace-pre-wrap ${translationFontClass}`}
+                            >
+                              {userTranslation?.content || builtinTranslation}
+                            </div>
+                            {userTranslation && builtinTranslation && showBuiltinOverride && (
+                              <div className="mt-1 rounded-lg bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 px-2.5 py-1.5 text-[11.5px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                                <span className="font-medium text-slate-600 dark:text-slate-300 mr-1">
+                                  原书译文：
+                                </span>
+                                {builtinTranslation}
+                              </div>
+                            )}
+                          </div>
+                        )
                       )}
 
                       {stackedSideEntries.length > 0 && (
@@ -2867,6 +3179,84 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 </>
               );
             })()}
+          </div>
+        </div>
+      )}
+      {/* Scholar Note Full Detail Modal */}
+      {viewedScholarNote && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setViewedScholarNote(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {viewedScholarNote.note.source} · {viewedScholarNote.note.title}
+                </span>
+                {viewedScholarNote.note.author && (
+                  <span className="text-xs text-slate-400">
+                    {viewedScholarNote.note.author}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewedScholarNote(null)}
+                title="关闭"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              {viewedScholarNote.paragraphText && (
+                <div className="border-l-2 border-amber-400/80 dark:border-amber-600 pl-3.5 py-2 rounded-r-xl bg-amber-50/50 dark:bg-amber-950/25 font-classical text-[13.5px] text-slate-700 dark:text-slate-200 leading-relaxed line-clamp-4">
+                  {viewedScholarNote.paragraphText}
+                </div>
+              )}
+              <div className="font-sans text-[14px] text-slate-800 dark:text-slate-100 leading-[1.85] whitespace-pre-wrap">
+                {viewedScholarNote.note.content}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(
+                    `${viewedScholarNote.note.source} · ${viewedScholarNote.note.title}（${viewedScholarNote.note.author}）\n${viewedScholarNote.note.content}`
+                  );
+                  setCopiedScholarId(viewedScholarNote.note.id);
+                  setTimeout(() => setCopiedScholarId(null), 1600);
+                }}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+              >
+                {copiedScholarId === viewedScholarNote.note.id ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>复制注释</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewedScholarNote(null)}
+                className="px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium transition-colors"
+              >
+                关闭
+              </button>
+            </div>
           </div>
         </div>
       )}

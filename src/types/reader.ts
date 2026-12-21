@@ -148,6 +148,17 @@ export interface BookmarkItem {
   updatedAtMs: number;
 }
 
+export interface UserParagraphTranslation {
+  id: string;
+  ownerId: string;
+  bookId: string;
+  chapterId: string;
+  paragraphId: string;
+  content: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface AiHistoryEntry {
   id: string;
   ownerId: string;

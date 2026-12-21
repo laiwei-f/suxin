@@ -200,7 +200,15 @@ function ReaderWorkspace() {
 
       try {
         const contextText = currentChapter.paragraphs
-          .map((p) => `[${p.indexLabel}] ${p.originalText}\n译：${p.translation}`)
+          .map((p) => {
+            const customTr = store.paragraphTranslations.find(
+              (t) =>
+                t.bookId === currentBook.id &&
+                t.chapterId === currentChapter.id &&
+                t.paragraphId === p.id
+            )?.content;
+            return `[${p.indexLabel}] ${p.originalText}\n译：${customTr || p.translation}`;
+          })
           .join('\n\n');
 
         const data = await postAiJson<{ answer: string }>(
@@ -382,9 +390,17 @@ function ReaderWorkspace() {
     ];
 
     for (const p of currentChapter.paragraphs) {
+      const customTr = store.paragraphTranslations.find(
+        (t) =>
+          t.bookId === currentBook.id &&
+          t.chapterId === currentChapter.id &&
+          t.paragraphId === p.id
+      )?.content;
       lines.push(`### ${p.indexLabel}`);
       lines.push(`**原文**：${p.originalText}`);
-      lines.push(`**译文**：${p.translation}`);
+      if (customTr || p.translation) {
+        lines.push(`**译文**${customTr ? '（自译）' : ''}：${customTr || p.translation}`);
+      }
       const pAnns = chAnns.filter((a) => a.paragraphId === p.id);
       if (pAnns.length > 0) {
         lines.push('\n**个人批注**：');
@@ -402,7 +418,7 @@ function ReaderWorkspace() {
     link.download = `${currentBook.title}_${currentChapter.chapterTitle}.md`;
     link.click();
     URL.revokeObjectURL(url);
-  }, [currentBook, currentChapter, store.annotations]);
+  }, [currentBook, currentChapter, store.annotations, store.paragraphTranslations]);
 
   const handleToggleBookmarkStar = useCallback(
     (bookId: string, chapterId: string, paragraphId: string) => {
@@ -504,6 +520,9 @@ function ReaderWorkspace() {
             onAddEntityMark={store.addEntityMark}
             onUpdateEntityMark={store.updateEntityMark}
             onDeleteEntityMark={store.deleteEntityMark}
+            paragraphTranslations={store.paragraphTranslations}
+            onSaveParagraphTranslation={store.upsertParagraphTranslation}
+            onDeleteParagraphTranslation={store.deleteParagraphTranslation}
             tocOpen={tocOpen}
             onToggleToc={() => setTocOpen((v) => !v)}
             assistantOpen={assistantOpen}
