@@ -11,6 +11,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
+import { stripMarkdownPreview } from './MarkdownContent';
 import {
   ENTITY_CALENDARS,
   extractLifeSortYears,
@@ -859,8 +860,8 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                   ) : null}
 
                   {/* Compact Bio */}
-                  <p className="text-[12px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2 whitespace-pre-wrap">
-                    {item.bio || '暂无备注'}
+                  <p className="text-[12px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                    {item.bio ? stripMarkdownPreview(item.bio) : '暂无备注'}
                   </p>
                 </div>
 

@@ -148,6 +148,15 @@ function ReaderWorkspace() {
     setActiveTab('mindmap');
   }, []);
 
+  const handleSelectTab = useCallback((tab: ActiveTab) => {
+    if (tab === 'reader') {
+      setFocusedParagraphId(null);
+      setFocusedAnnotationId(null);
+      setFocusedEntityTarget(null);
+    }
+    setActiveTab(tab);
+  }, []);
+
   const aiAbortRef = useRef<AbortController | null>(null);
 
   const handleCancelAi = useCallback(() => {
@@ -465,7 +474,7 @@ function ReaderWorkspace() {
     <div className={`h-screen flex flex-col overflow-hidden ${workspaceBg}`}>
       <TopNav
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         onOpenSearch={() => setSearchOpen(true)}
         prefs={store.prefs}
         onUpdatePrefs={store.updatePreferences}

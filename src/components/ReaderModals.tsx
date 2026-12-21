@@ -531,7 +531,7 @@ export const EntitiesModal: React.FC<{
                     )}
 
                     <p className="text-[11.5px] text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
-                      {ent.bio || '暂无备注'}
+                      {ent.bio ? stripMarkdownPreview(ent.bio) : '暂无备注'}
                     </p>
                   </div>
 

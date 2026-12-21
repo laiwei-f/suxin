@@ -10,6 +10,7 @@ import {
   normalizeDomainMode,
 } from '../lib/entityUtils';
 import { postAiJson } from '../lib/apiClient';
+import { MarkdownContent } from './MarkdownContent';
 import {
   EntityCalendar,
   EntityCategory,
@@ -119,6 +120,7 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [showMoreDetails, setShowMoreDetails] = useState(false);
+  const [bioPreview, setBioPreview] = useState(false);
 
   useEffect(() => {
     if (!draft) return;
@@ -127,6 +129,7 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
       Boolean(draft.calendarDetail.trim()) ||
       hasAnyLifeDate(draft);
     setShowMoreDetails(hasDates);
+    setBioPreview(false);
     setAiError(null);
   }, [draft?.markId, draft?.mode, draft?.paragraphId, draft?.name]);
 
@@ -743,25 +746,65 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-              备注详情（选填）
-            </label>
-            <textarea
-              rows={3}
-              maxLength={3000}
-              value={draft.bio}
-              onChange={(e) => onChange({ ...draft, bio: e.target.value })}
-              placeholder={
-                isPlace
-                  ? isFiction
-                    ? '记下场景特点、剧情事件或势力格局…'
-                    : '写下古今位置变迁或相关事件…'
-                  : isFiction
-                    ? '记下角色性格、人际关系或关键剧情…'
-                    : '写下人物生平背景或读史考辨…'
-              }
-              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 leading-relaxed"
-            />
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                备注详情（选填 · 支持 Markdown）
+              </label>
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setBioPreview(false)}
+                  className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
+                    !bioPreview
+                      ? 'bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  编辑
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBioPreview(true)}
+                  className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
+                    bioPreview
+                      ? 'bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  预览
+                </button>
+              </div>
+            </div>
+            {bioPreview ? (
+              <div className="min-h-[88px] max-h-56 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 px-3 py-2">
+                {draft.bio.trim() ? (
+                  <MarkdownContent
+                    content={draft.bio}
+                    size="sm"
+                    className="text-slate-700 dark:text-slate-200"
+                  />
+                ) : (
+                  <p className="text-xs text-slate-400">暂无内容，切回「编辑」输入文本或 Markdown 语法（如 **加粗**、- 列表、&gt; 引用）。</p>
+                )}
+              </div>
+            ) : (
+              <textarea
+                rows={4}
+                maxLength={3000}
+                value={draft.bio}
+                onChange={(e) => onChange({ ...draft, bio: e.target.value })}
+                placeholder={
+                  isPlace
+                    ? isFiction
+                      ? '记下场景特点、剧情事件或势力格局…（支持 **加粗**、- 列表、> 引用等 Markdown）'
+                      : '写下古今位置变迁或相关事件…（支持 **加粗**、- 列表、> 引用等 Markdown）'
+                    : isFiction
+                      ? '记下角色性格、人际关系或关键剧情…（支持 **加粗**、- 列表、> 引用等 Markdown）'
+                      : '写下人物生平背景或读史考辨…（支持 **加粗**、- 列表、> 引用等 Markdown）'
+                }
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 leading-relaxed"
+              />
+            )}
           </div>
         </div>
 

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   BookOpen,
+  Feather,
   FileText,
   GitFork,
   Library,
@@ -65,8 +66,8 @@ export const TopNav: React.FC<TopNavProps> = ({
   };
 
   const navItems: { id: ActiveTab; label: string }[] = [
-    { id: 'reader', label: '典籍精读' },
     { id: 'bookshelf', label: '我的书架' },
+    { id: 'reader', label: '典籍精读' },
     { id: 'mindmap', label: '导图回顾' },
     { id: 'entities', label: `人物地点 (${entityCount})` },
     { id: 'chronicle', label: '纪事本末' },
@@ -86,17 +87,28 @@ export const TopNav: React.FC<TopNavProps> = ({
 
   return (
     <header className="relative z-30 h-14 px-4 lg:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-8">
-      {/* Zone 1: Brand Mark */}
+      {/* Zone 1: Soft Pastel Reading Capsule Brand */}
       <button
         type="button"
         onClick={() => onSelectTab('reader')}
-        className="flex items-center gap-2.5 whitespace-nowrap shrink-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-xl px-1 py-1"
+        className="flex items-center gap-2 whitespace-nowrap shrink-0 group rounded-full pl-1.5 pr-4 py-1 bg-[#F2F6FF] dark:bg-blue-950/50 border border-blue-200/65 dark:border-blue-800/60 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-[#EAF1FF] dark:hover:bg-blue-950/70 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
       >
-        <span className="w-8 h-8 rounded-xl bg-[#1E3A8A] dark:bg-blue-600 text-white font-classical font-bold text-base flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
-          素
+        <span
+          aria-hidden="true"
+          className="w-7 h-7 rounded-full bg-white dark:bg-slate-900 shadow-xs ring-1 ring-orange-100 dark:ring-slate-700 flex items-center justify-center text-[#F97316] dark:text-orange-400 group-hover:scale-105 group-hover:-rotate-12 transition-transform duration-200"
+        >
+          <Feather className="w-3.5 h-3.5 stroke-[2.2]" />
         </span>
-        <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-slate-100">
+        <span className="text-[15px] font-semibold tracking-[0.06em] text-slate-800 dark:text-slate-100 select-none">
           素心读鉴
+        </span>
+        <span
+          aria-hidden="true"
+          className="flex items-center gap-[3px] ml-0.5"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-400/90" />
+          <span className="w-1.5 h-1.5 rounded-full bg-rose-400/80" />
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-400/85" />
         </span>
       </button>
 
@@ -422,8 +434,8 @@ export const TopNav: React.FC<TopNavProps> = ({
       {/* Mobile Tab Bar */}
       <div className="md:hidden fixed bottom-3 left-3 right-3 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 rounded-2xl shadow-lg p-1.5 flex items-center justify-around">
         {[
-          { id: 'reader' as ActiveTab, label: '精读', icon: <BookOpen className="w-4 h-4" /> },
           { id: 'bookshelf' as ActiveTab, label: '书架', icon: <Library className="w-4 h-4" /> },
+          { id: 'reader' as ActiveTab, label: '精读', icon: <BookOpen className="w-4 h-4" /> },
           { id: 'mindmap' as ActiveTab, label: '导图', icon: <GitFork className="w-4 h-4" /> },
           { id: 'entities' as ActiveTab, label: '人物地点', icon: <Users className="w-4 h-4" /> },
         ].map((m) => (

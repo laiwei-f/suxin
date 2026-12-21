@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -622,6 +622,66 @@ type ViewedEntity =
 
 const MARGINALIA_CARD_ANCHOR_Y = 16;
 
+const SCROLL_STORAGE_KEY = 'suxin_scroll_v1';
+const MAX_SCROLL_ENTRIES = 120;
+const scrollMemory = new Map<string, number>();
+let scrollMemoryHydrated = false;
+let scrollPersistTimer: number | null = null;
+
+function hydrateScrollMemory() {
+  if (scrollMemoryHydrated) return;
+  scrollMemoryHydrated = true;
+  try {
+    const raw = window.localStorage.getItem(SCROLL_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        scrollMemory.set(k, v);
+      }
+    }
+  } catch {
+    // Ignore storage read errors in restricted iframe environments
+  }
+}
+
+function persistScrollMemorySoon() {
+  if (scrollPersistTimer !== null) {
+    window.clearTimeout(scrollPersistTimer);
+  }
+  scrollPersistTimer = window.setTimeout(() => {
+    scrollPersistTimer = null;
+    try {
+      const entries = Array.from(scrollMemory.entries());
+      const trimmed =
+        entries.length > MAX_SCROLL_ENTRIES
+          ? entries.slice(entries.length - MAX_SCROLL_ENTRIES)
+          : entries;
+      const obj: Record<string, number> = {};
+      for (const [k, v] of trimmed) {
+        obj[k] = Math.round(v);
+      }
+      window.localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // Ignore quota / storage errors
+    }
+  }, 180);
+}
+
+function setSavedScroll(key: string, top: number) {
+  hydrateScrollMemory();
+  const rounded = Math.max(0, Math.round(top));
+  // Refresh insertion order for simple LRU trimming
+  scrollMemory.delete(key);
+  scrollMemory.set(key, rounded);
+  persistScrollMemorySoon();
+}
+
+function getSavedScroll(key: string): number {
+  hydrateScrollMemory();
+  return scrollMemory.get(key) ?? 0;
+}
+
 interface LeaderLineCoords {
   x1: number;
   railY: number;
@@ -846,6 +906,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
+  const isRestoringScrollRef = useRef(false);
+  const scrollKey = `${book.id}::${chapter.id}`;
+  const hasExplicitJumpTarget = Boolean(
+    focusedParagraphId || focusedAnnotationId || focusedEntityTarget
+  );
 
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
   const [expandedScholarNotes, setExpandedScholarNotes] = useState<Record<string, boolean>>({});
@@ -914,6 +979,42 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [viewedAnnotation, viewedScholarNote]);
+
+  // Restore per-chapter reading scroll position when mounting or switching chapters without a jump target
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    if (hasExplicitJumpTarget) {
+      isRestoringScrollRef.current = false;
+      return;
+    }
+
+    const saved = getSavedScroll(scrollKey);
+    isRestoringScrollRef.current = true;
+    el.scrollTop = saved;
+
+    const rafId = requestAnimationFrame(() => {
+      if (isRestoringScrollRef.current && containerRef.current) {
+        containerRef.current.scrollTop = saved;
+      }
+    });
+    const settleId = window.setTimeout(() => {
+      if (isRestoringScrollRef.current && containerRef.current) {
+        containerRef.current.scrollTop = saved;
+        isRestoringScrollRef.current = false;
+      }
+    }, 160);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(settleId);
+      if (containerRef.current && !isRestoringScrollRef.current) {
+        setSavedScroll(scrollKey, containerRef.current.scrollTop);
+      }
+      isRestoringScrollRef.current = false;
+    };
+  }, [scrollKey, hasExplicitJumpTarget]);
 
   useEffect(() => {
     if (focusedAnnotationId) {
@@ -1729,6 +1830,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       {/* Main Scrollable Reading Canvas */}
       <div
         ref={containerRef}
+        onScroll={(e) => {
+          if (isRestoringScrollRef.current) return;
+          setSavedScroll(scrollKey, e.currentTarget.scrollTop);
+        }}
+        onWheel={() => {
+          isRestoringScrollRef.current = false;
+        }}
+        onTouchStart={() => {
+          isRestoringScrollRef.current = false;
+        }}
+        onPointerDown={() => {
+          isRestoringScrollRef.current = false;
+        }}
         onClick={() => {
           if (focusedAnnId) setFocusedAnnId(null);
           if (focusedScholarId) setFocusedScholarId(null);
@@ -2853,9 +2967,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   </div>
                 )}
 
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
-                  {bio || (isPlace ? '暂无详细备注，可点击编辑或让 AI 考证。' : '暂无详细备注，可点击编辑或让 AI 考据。')}
-                </p>
+                {bio ? (
+                  <div className="max-h-60 overflow-y-auto pr-1">
+                    <MarkdownContent
+                      content={bio}
+                      size="sm"
+                      className="text-slate-600 dark:text-slate-300"
+                    />
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {isPlace ? '暂无详细备注，可点击编辑或让 AI 考证。' : '暂无详细备注，可点击编辑或让 AI 考据。'}
+                  </p>
+                )}
 
                 <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                   {isUser ? (
