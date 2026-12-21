@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Brain,
@@ -53,6 +53,8 @@ interface MindNode {
   subtitle?: string;
   quote?: string;
   note?: string;
+  notePreview?: string;
+  stackQuote?: boolean;
   color?: HighlightColor;
   aiKind?: AiAnnotationKind;
   tags?: string[];
@@ -154,13 +156,20 @@ function getNodeSize(
   const measured = measuredHeights?.[node.id];
   if (measured && measured > 0) return { width, height: measured };
   if (memoryMode) {
-    const qLines = shouldStackQuote(node)
+    const useStackedQuote = node.stackQuote ?? shouldStackQuote(node);
+    const qLines = useStackedQuote
       ? Math.min(2, Math.max(1, Math.ceil(visualWidth(node.quote || '') / 23)))
       : 0;
     return { width, height: 14 + 16 + (qLines ? 4 + qLines * 15 + 4 : 0) + 4 + 22 };
   }
-  const preview = node.note ? stripMarkdownPreview(node.note) : '';
-  const qLines = shouldStackQuote(node)
+  const preview =
+    node.notePreview !== undefined
+      ? node.notePreview
+      : node.note
+        ? stripMarkdownPreview(node.note)
+        : '';
+  const useStackedQuote = node.stackQuote ?? shouldStackQuote(node);
+  const qLines = useStackedQuote
     ? Math.min(2, Math.max(1, Math.ceil(visualWidth(node.quote || '') / 23)))
     : 0;
   const noteLines = preview ? Math.min(4, Math.max(1, Math.ceil(visualWidth(preview) / 23.5))) : 0;
@@ -453,12 +462,16 @@ export const MindMapBoard: React.FC<MindMapBoardProps> = ({
                   : displayTags.length > 0
                     ? displayTags.join(' · ')
                     : '批注';
+            const notePreview = ann.note ? stripMarkdownPreview(ann.note) : '';
+            const stackQuote = shouldStackQuote({ title, quote: ann.quote });
             leaves.push({
               id: `ann_${ann.id}`,
               kind: 'annotation',
               title,
               quote: ann.quote,
               note: ann.note,
+              notePreview,
+              stackQuote,
               color: ann.color,
               aiKind,
               tags: ann.tags,
@@ -539,6 +552,11 @@ export const MindMapBoard: React.FC<MindMapBoardProps> = ({
     };
   }, [activeBook, annotations, bookmarks, colorFilter, scope, selectedTags, tagMatchMode, targetBooks]);
 
+  // Reset cached DOM heights when switching scope or active book so cache stays bounded
+  useEffect(() => {
+    setMeasuredHeights({});
+  }, [scope, activeBook?.id]);
+
   const layout = useMemo(
     () => layoutMindTree(rootNode, collapsed, memoryMode, measuredHeights),
     [rootNode, collapsed, memoryMode, measuredHeights]
@@ -547,7 +565,10 @@ export const MindMapBoard: React.FC<MindMapBoardProps> = ({
   const layoutMeasureSignature = useMemo(
     () =>
       layout.nodes
-        .map((n) => `${n.node.id}:${n.width}:${(n.node.quote || '').length}:${(n.node.note || '').length}`)
+        .map(
+          (n) =>
+            `${n.node.id}:${n.width}:${(n.node.quote || '').length}:${(n.node.notePreview ?? n.node.note ?? '').length}`
+        )
         .join('|'),
     [layout.nodes]
   );
@@ -942,6 +963,7 @@ export const MindMapBoard: React.FC<MindMapBoardProps> = ({
             style={{
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
               transformOrigin: '0 0',
+              willChange: 'transform',
               width: layout.totalWidth,
               height: layout.totalHeight,
             }}
@@ -1087,9 +1109,14 @@ export const MindMapBoard: React.FC<MindMapBoardProps> = ({
               const style = getLeafStyle(node);
               const isRevealed = !memoryMode || Boolean(revealedIds[node.id]);
               const isMastered = Boolean(masteredIds[node.id]);
-              const notePreview = node.note ? stripMarkdownPreview(node.note) : '';
+              const notePreview =
+                node.notePreview !== undefined
+                  ? node.notePreview
+                  : node.note
+                    ? stripMarkdownPreview(node.note)
+                    : '';
               const isSelectedLeaf = activeLeaf?.id === node.id;
-              const stackQuote = shouldStackQuote(node);
+              const stackQuote = node.stackQuote ?? shouldStackQuote(node);
 
               return (
                 <div

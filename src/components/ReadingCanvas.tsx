@@ -26,7 +26,7 @@ import {
   getAiAnnotationKind,
   resolveDisplayAnnotation,
 } from '../lib/annotationAnchor';
-import { MarkdownContent } from './MarkdownContent';
+import { MarkdownContent, stripMarkdownPreview } from './MarkdownContent';
 import {
   formatCalendarLabel,
   formatLifeDate,
@@ -622,9 +622,15 @@ type ViewedEntity =
 
 const MARGINALIA_CARD_ANCHOR_Y = 16;
 
+interface ScrollAnchor {
+  top: number;
+  paragraphId?: string;
+  offsetPx?: number;
+}
+
 const SCROLL_STORAGE_KEY = 'suxin_scroll_v1';
 const MAX_SCROLL_ENTRIES = 120;
-const scrollMemory = new Map<string, number>();
+const scrollMemory = new Map<string, ScrollAnchor>();
 let scrollMemoryHydrated = false;
 let scrollPersistTimer: number | null = null;
 
@@ -637,7 +643,13 @@ function hydrateScrollMemory() {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     for (const [k, v] of Object.entries(parsed)) {
       if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-        scrollMemory.set(k, v);
+        scrollMemory.set(k, { top: Math.round(v) });
+      } else if (v && typeof v === 'object') {
+        const obj = v as Record<string, unknown>;
+        const top = typeof obj.top === 'number' && Number.isFinite(obj.top) ? Math.max(0, Math.round(obj.top)) : 0;
+        const paragraphId = typeof obj.paragraphId === 'string' && obj.paragraphId ? obj.paragraphId : undefined;
+        const offsetPx = typeof obj.offsetPx === 'number' && Number.isFinite(obj.offsetPx) ? Math.round(obj.offsetPx) : undefined;
+        scrollMemory.set(k, { top, paragraphId, offsetPx });
       }
     }
   } catch {
@@ -645,41 +657,100 @@ function hydrateScrollMemory() {
   }
 }
 
+function flushScrollMemoryNow() {
+  if (scrollPersistTimer !== null) {
+    window.clearTimeout(scrollPersistTimer);
+    scrollPersistTimer = null;
+  }
+  try {
+    const entries = Array.from(scrollMemory.entries());
+    const trimmed =
+      entries.length > MAX_SCROLL_ENTRIES
+        ? entries.slice(entries.length - MAX_SCROLL_ENTRIES)
+        : entries;
+    const obj: Record<string, ScrollAnchor> = {};
+    for (const [k, v] of trimmed) {
+      obj[k] = v;
+    }
+    window.localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify(obj));
+  } catch {
+    // Ignore quota / storage errors
+  }
+}
+
 function persistScrollMemorySoon() {
   if (scrollPersistTimer !== null) {
     window.clearTimeout(scrollPersistTimer);
   }
-  scrollPersistTimer = window.setTimeout(() => {
-    scrollPersistTimer = null;
-    try {
-      const entries = Array.from(scrollMemory.entries());
-      const trimmed =
-        entries.length > MAX_SCROLL_ENTRIES
-          ? entries.slice(entries.length - MAX_SCROLL_ENTRIES)
-          : entries;
-      const obj: Record<string, number> = {};
-      for (const [k, v] of trimmed) {
-        obj[k] = Math.round(v);
-      }
-      window.localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify(obj));
-    } catch {
-      // Ignore quota / storage errors
-    }
-  }, 180);
+  scrollPersistTimer = window.setTimeout(flushScrollMemoryNow, 160);
 }
 
-function setSavedScroll(key: string, top: number) {
+function captureScrollAnchor(container: HTMLElement): ScrollAnchor {
+  const top = Math.max(0, Math.round(container.scrollTop));
+  if (top <= 2) return { top: 0 };
+
+  const cRect = container.getBoundingClientRect();
+  const threshold = cRect.top + 8;
+  const articles = container.querySelectorAll('article[id^="para-"]');
+  if (articles.length === 0) return { top };
+
+  // Binary search for the first paragraph whose bottom is below the viewport top edge
+  let low = 0;
+  let high = articles.length - 1;
+  let foundIdx = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const r = (articles[mid] as HTMLElement).getBoundingClientRect();
+    if (r.bottom > threshold) {
+      foundIdx = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  if (foundIdx === -1) return { top };
+
+  const el = articles[foundIdx] as HTMLElement;
+  const r = el.getBoundingClientRect();
+  return {
+    top,
+    paragraphId: el.id.slice('para-'.length),
+    offsetPx: Math.round(r.top - cRect.top),
+  };
+}
+
+function applyScrollAnchor(container: HTMLElement, anchor: ScrollAnchor) {
+  if (anchor.top <= 0) {
+    container.scrollTop = 0;
+    return;
+  }
+  if (anchor.paragraphId) {
+    const para = document.getElementById(`para-${anchor.paragraphId}`);
+    if (para) {
+      const cRect = container.getBoundingClientRect();
+      const pRect = para.getBoundingClientRect();
+      const targetOffset = anchor.offsetPx ?? 0;
+      const delta = pRect.top - cRect.top - targetOffset;
+      if (Math.abs(delta) > 0.5) {
+        container.scrollTop += delta;
+      }
+      return;
+    }
+  }
+  container.scrollTop = anchor.top;
+}
+
+function setSavedScrollAnchor(key: string, anchor: ScrollAnchor) {
   hydrateScrollMemory();
-  const rounded = Math.max(0, Math.round(top));
   // Refresh insertion order for simple LRU trimming
   scrollMemory.delete(key);
-  scrollMemory.set(key, rounded);
+  scrollMemory.set(key, anchor);
   persistScrollMemorySoon();
 }
 
-function getSavedScroll(key: string): number {
+function getSavedScrollAnchor(key: string): ScrollAnchor | null {
   hydrateScrollMemory();
-  return scrollMemory.get(key) ?? 0;
+  return scrollMemory.get(key) ?? null;
 }
 
 interface LeaderLineCoords {
@@ -749,23 +820,6 @@ const FANNED_MAX_X_SHIFT = 56;
 const FANNED_IDEAL_X_STEP = 14;
 
 /**
- * Strip lightweight markdown syntax into a crisp single-line plain-text preview
- * so stacked marginalia cards stay compact and readable without broken markers.
- */
-function toSingleLinePreview(raw: string): string {
-  return raw
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .replace(/^\s*([-*+]|\d+[.)])\s+/gm, '')
-    .replace(/(\*\*|__|\*|_|~~|`)/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
  * Compact diagonal-staggered index-card stack scoped to a SINGLE paragraph row.
  * Cards overlap tightly with peeking header rows and a subtle horizontal cascade
  * (capped so cards never squeeze thin or overflow) while expanding row height naturally.
@@ -796,33 +850,39 @@ const ParagraphCardStack: React.FC<{
     if (!el) return;
 
     const slots = Array.from(el.querySelectorAll('[data-stack-slot]')) as HTMLElement[];
+    let rafId: number | null = null;
     const measure = () => {
+      rafId = null;
       let maxBottom = 0;
-      slots.forEach((slot) => {
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
         const idx = Number(slot.dataset.stackSlot || 0);
-        const h = slot.getBoundingClientRect().height;
+        const h = slot.offsetHeight;
         if (h > 0) {
           maxBottom = Math.max(maxBottom, idx * peekStep + h);
         }
-      });
+      }
       if (maxBottom > 0) {
         const nextH = Math.ceil(maxBottom + 4);
         setMinHeight((prev) => (Math.abs(prev - nextH) > 1 ? nextH : prev));
       }
     };
 
-    const rafId = requestAnimationFrame(measure);
-    const tId = window.setTimeout(measure, 120);
-    const ro = new ResizeObserver(measure);
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(measure);
+    };
+
+    scheduleMeasure();
+    const tId = window.setTimeout(scheduleMeasure, 120);
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(el);
     slots.forEach((slot) => ro.observe(slot));
-    window.addEventListener('resize', measure);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId !== null) cancelAnimationFrame(rafId);
       window.clearTimeout(tId);
       ro.disconnect();
-      window.removeEventListener('resize', measure);
     };
   }, [items.length, itemsKey, peekStep]);
 
@@ -907,6 +967,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
   const isRestoringScrollRef = useRef(false);
+  const scrollCaptureTimerRef = useRef<number | null>(null);
+  const cancelRestoreRef = useRef<(() => void) | null>(null);
   const scrollKey = `${book.id}::${chapter.id}`;
   const hasExplicitJumpTarget = Boolean(
     focusedParagraphId || focusedAnnotationId || focusedEntityTarget
@@ -980,9 +1042,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [viewedAnnotation, viewedScholarNote]);
 
-  // Restore per-chapter reading scroll position when mounting or switching chapters without a jump target
+  // Restore exact paragraph reading anchor across tab/chapter switches and compensate for async layout shifts
   useLayoutEffect(() => {
     const el = containerRef.current;
+    const wrapper = contentWrapperRef.current;
     if (!el) return;
 
     if (hasExplicitJumpTarget) {
@@ -990,27 +1053,68 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       return;
     }
 
-    const saved = getSavedScroll(scrollKey);
-    isRestoringScrollRef.current = true;
-    el.scrollTop = saved;
+    const anchor = getSavedScrollAnchor(scrollKey);
+    if (!anchor || anchor.top <= 0) {
+      isRestoringScrollRef.current = false;
+      el.scrollTop = 0;
+      return;
+    }
 
-    const rafId = requestAnimationFrame(() => {
+    isRestoringScrollRef.current = true;
+    const snap = () => {
       if (isRestoringScrollRef.current && containerRef.current) {
-        containerRef.current.scrollTop = saved;
+        applyScrollAnchor(containerRef.current, anchor);
       }
+    };
+
+    // Apply pixel fallback first, then immediately lock to exact paragraph offset
+    el.scrollTop = anchor.top;
+    snap();
+
+    let raf2: number | null = null;
+    const raf1 = requestAnimationFrame(() => {
+      snap();
+      raf2 = requestAnimationFrame(snap);
     });
-    const settleId = window.setTimeout(() => {
-      if (isRestoringScrollRef.current && containerRef.current) {
-        containerRef.current.scrollTop = saved;
-        isRestoringScrollRef.current = false;
+
+    // Keep compensating while ParagraphCardStack ResizeObserver & fonts/images settle
+    const ro = wrapper ? new ResizeObserver(snap) : null;
+    if (wrapper && ro) ro.observe(wrapper);
+
+    let settleId: number | null = null;
+    const stopRestore = () => {
+      if (!isRestoringScrollRef.current && !ro && settleId === null) return;
+      isRestoringScrollRef.current = false;
+      if (settleId !== null) {
+        window.clearTimeout(settleId);
+        settleId = null;
       }
-    }, 160);
+      if (raf2 !== null) {
+        cancelAnimationFrame(raf2);
+        raf2 = null;
+      }
+      ro?.disconnect();
+    };
+    cancelRestoreRef.current = stopRestore;
+
+    settleId = window.setTimeout(() => {
+      snap();
+      stopRestore();
+    }, 550);
 
     return () => {
-      cancelAnimationFrame(rafId);
-      window.clearTimeout(settleId);
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+      if (settleId !== null) window.clearTimeout(settleId);
+      ro?.disconnect();
+      cancelRestoreRef.current = null;
+      if (scrollCaptureTimerRef.current !== null) {
+        window.clearTimeout(scrollCaptureTimerRef.current);
+        scrollCaptureTimerRef.current = null;
+      }
       if (containerRef.current && !isRestoringScrollRef.current) {
-        setSavedScroll(scrollKey, containerRef.current.scrollTop);
+        setSavedScrollAnchor(scrollKey, captureScrollAnchor(containerRef.current));
+        flushScrollMemoryNow();
       }
       isRestoringScrollRef.current = false;
     };
@@ -1499,7 +1603,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
     const isFocused = focusedAnnId === ann.id;
     const isJumpMatch = isFocused && focusedAnnotationId === ann.id;
     const isDimmed = Boolean((focusedAnnId && !isFocused) || focusedScholarId);
-    const notePreview = ann.note ? toSingleLinePreview(ann.note) : '';
+    const notePreview = ann.note ? stripMarkdownPreview(ann.note) : '';
     const hasMoreDetail = Boolean(
       ann.note &&
         (notePreview.length > (compact ? 22 : 34) || /\r?\n/.test(ann.note))
@@ -1832,15 +1936,27 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         ref={containerRef}
         onScroll={(e) => {
           if (isRestoringScrollRef.current) return;
-          setSavedScroll(scrollKey, e.currentTarget.scrollTop);
+          const target = e.currentTarget;
+          if (scrollCaptureTimerRef.current !== null) {
+            window.clearTimeout(scrollCaptureTimerRef.current);
+          }
+          scrollCaptureTimerRef.current = window.setTimeout(() => {
+            scrollCaptureTimerRef.current = null;
+            if (!isRestoringScrollRef.current) {
+              setSavedScrollAnchor(scrollKey, captureScrollAnchor(target));
+            }
+          }, 140);
         }}
         onWheel={() => {
+          cancelRestoreRef.current?.();
           isRestoringScrollRef.current = false;
         }}
         onTouchStart={() => {
+          cancelRestoreRef.current?.();
           isRestoringScrollRef.current = false;
         }}
         onPointerDown={() => {
+          cancelRestoreRef.current?.();
           isRestoringScrollRef.current = false;
         }}
         onClick={() => {
@@ -2234,7 +2350,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 const isScholarDimmed = Boolean(
                   (focusedScholarId && !isScholarFocused) || focusedAnnId
                 );
-                const scholarPreview = toSingleLinePreview(sn.content || '');
+                const scholarPreview = stripMarkdownPreview(sn.content || '');
                 const hasMoreScholar = Boolean(
                   sn.content && (scholarPreview.length > 22 || /\r?\n/.test(sn.content))
                 );
