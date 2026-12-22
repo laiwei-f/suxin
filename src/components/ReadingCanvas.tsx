@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Hourglass,
   Columns2,
   Copy,
   Download,
@@ -586,6 +587,7 @@ function renderTextWithEntitiesAndHighlights(
     const tokenText = text.slice(m.start, m.end);
     const isPlace = m.mark.category === 'place';
     const isTerm = m.mark.category === 'term';
+    const isPeriod = m.mark.category === 'period';
 
     // Check if any highlight annotation encompasses this entity token so leader lines still attach cleanly
     const coveringAnnIds = highlights
@@ -614,20 +616,24 @@ function renderTextWithEntitiesAndHighlights(
           ev.stopPropagation();
           onClickEntityMark(m.mark);
         }}
-        title={`${isPlace ? '地点标记' : isTerm ? '专有名词标记' : '人物标记'}：${m.mark.name}${m.mark.role ? `（${m.mark.role}）` : ''} — 点击查看或编辑卡片`}
+        title={`${isPlace ? '地点标记' : isTerm ? '专有名词标记' : isPeriod ? '时段标记' : '人物标记'}：${m.mark.name}${m.mark.role ? `（${m.mark.role}）` : ''} — 点击查看或编辑卡片`}
         className={`inline mx-[1px] px-[2px] py-0 rounded-sm border-b-[1.5px] transition-colors align-baseline cursor-pointer text-slate-900 dark:text-slate-100 ${
           isPlace
             ? 'border-dashed border-orange-400/80 dark:border-orange-400/65 bg-orange-50/35 dark:bg-orange-950/20 hover:border-solid hover:border-orange-500 hover:bg-orange-100/70 dark:hover:bg-orange-900/40'
             : isTerm
               ? 'border-dotted border-teal-500/80 dark:border-teal-400/65 bg-teal-50/35 dark:bg-teal-950/20 hover:border-solid hover:border-teal-500 hover:bg-teal-100/70 dark:hover:bg-teal-900/40'
-              : 'border-indigo-400/70 dark:border-indigo-400/55 bg-indigo-50/30 dark:bg-indigo-950/20 hover:border-indigo-500 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40'
+              : isPeriod
+                ? 'border-dashed border-sky-400/80 dark:border-sky-400/65 bg-sky-50/35 dark:bg-sky-950/20 hover:border-solid hover:border-sky-500 hover:bg-sky-100/70 dark:hover:bg-sky-900/40'
+                : 'border-indigo-400/70 dark:border-indigo-400/55 bg-indigo-50/30 dark:bg-indigo-950/20 hover:border-indigo-500 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40'
         } ${
           isTracedEntity
             ? isPlace
               ? 'border-solid ring-2 ring-offset-1 ring-orange-500 bg-orange-100/95 dark:bg-orange-900/70 dark:ring-offset-slate-900 rounded'
               : isTerm
                 ? 'border-solid ring-2 ring-offset-1 ring-teal-500 bg-teal-100/95 dark:bg-teal-900/70 dark:ring-offset-slate-900 rounded'
-                : 'ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/95 dark:bg-indigo-900/70 dark:ring-offset-slate-900 rounded'
+                : isPeriod
+                  ? 'border-solid ring-2 ring-offset-1 ring-sky-500 bg-sky-100/95 dark:bg-sky-900/70 dark:ring-offset-slate-900 rounded'
+                  : 'ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/95 dark:bg-indigo-900/70 dark:ring-offset-slate-900 rounded'
             : hasFocusedAnn
               ? 'ring-2 ring-blue-500/80 rounded'
               : ''
@@ -637,6 +643,8 @@ function renderTextWithEntitiesAndHighlights(
           <MapPin className="inline w-2.5 h-2.5 mr-[1.5px] -translate-y-[1px] text-orange-500/80 dark:text-orange-400/80" />
         ) : isTerm ? (
           <Tag className="inline w-2.5 h-2.5 mr-[1.5px] -translate-y-[1px] text-teal-600/80 dark:text-teal-400/80" />
+        ) : isPeriod ? (
+          <Hourglass className="inline w-2.5 h-2.5 mr-[1.5px] -translate-y-[1px] text-sky-500/85 dark:text-sky-400/85" />
         ) : (
           <User className="inline w-2.5 h-2.5 mr-[1.5px] -translate-y-[1px] text-indigo-500/75 dark:text-indigo-400/75" />
         )}
@@ -651,7 +659,9 @@ function renderTextWithEntitiesAndHighlights(
                   ? 'text-orange-600/80 dark:text-orange-300/80'
                   : isTerm
                     ? 'text-teal-600/85 dark:text-teal-300/85'
-                    : 'text-indigo-600/75 dark:text-indigo-300/80'
+                    : isPeriod
+                      ? 'text-sky-600/85 dark:text-sky-300/85'
+                      : 'text-indigo-600/75 dark:text-indigo-300/80'
               }`}
             >
               {inlineMeta}
@@ -1061,6 +1071,85 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   } | null>(null);
 
   const [entityComposer, setEntityComposer] = useState<EntityComposerDraft | null>(null);
+  const composerPersonSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...entityMarks
+            .filter((m) => m.bookId === book.id && m.category === 'person')
+            .map((m) => m.name.trim()),
+          ...Object.values(book.entities)
+            .filter((e) => (e.category || 'person') === 'person')
+            .map((e) => e.name.trim()),
+          ...entityMarks.filter((m) => m.category === 'person').map((m) => m.name.trim()),
+        ])
+      ).filter(Boolean),
+    [entityMarks, book.id, book.entities]
+  );
+  const composerPlaceSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...entityMarks
+            .filter((m) => m.bookId === book.id && m.category === 'place')
+            .map((m) => m.name.trim()),
+          ...Object.values(book.entities)
+            .filter((e) => e.category === 'place')
+            .map((e) => e.name.trim()),
+          ...entityMarks.filter((m) => m.category === 'place').map((m) => m.name.trim()),
+          ...entityMarks
+            .filter((m) => m.bookId === book.id)
+            .flatMap((m) => [
+              ...(m.experiences || []).map((ex) => (ex.place || '').trim()),
+              ...(m.placeAffiliations || []).map((af) => af.parent.trim()),
+              ...(m.placeChanges || []).map((ch) => (ch.nameOrStatus || '').trim()),
+            ]),
+          ...entityMarks.flatMap((m) => [
+            ...(m.experiences || []).map((ex) => (ex.place || '').trim()),
+            ...(m.placeChanges || []).map((ch) => (ch.nameOrStatus || '').trim()),
+          ]),
+        ])
+      ).filter(Boolean),
+    [entityMarks, book.id, book.entities]
+  );
+  const composerRelationTypeSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          entityMarks
+            .filter((m) => m.category === 'person')
+            .flatMap((m) => (m.relations || []).map((r) => r.type.trim()))
+        )
+      ).filter(Boolean),
+    [entityMarks]
+  );
+  const composerPeriodSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...entityMarks
+            .filter((m) => m.bookId === book.id && m.category === 'period')
+            .map((m) => m.name.trim()),
+          ...Object.values(book.entities)
+            .filter((e) => e.category === 'period')
+            .map((e) => e.name.trim()),
+          ...entityMarks.filter((m) => m.category === 'period').map((m) => m.name.trim()),
+          ...entityMarks
+            .filter((m) => m.bookId === book.id)
+            .flatMap((m) => [
+              ...(m.experiences || []).map((ex) => (ex.time || '').trim()),
+              ...(m.placeChanges || []).map((ch) => (ch.time || '').trim()),
+              ...(m.placeAffiliations || []).map((af) => (af.period || '').trim()),
+            ]),
+          ...entityMarks.flatMap((m) => [
+            ...(m.experiences || []).map((ex) => (ex.time || '').trim()),
+            ...(m.placeChanges || []).map((ch) => (ch.time || '').trim()),
+            ...(m.placeAffiliations || []).map((af) => (af.period || '').trim()),
+          ]),
+        ])
+      ).filter(Boolean),
+    [entityMarks, book.id, book.entities]
+  );
   const [viewedAnnotation, setViewedAnnotation] = useState<AnnotationItem | null>(null);
   const [copiedAnnId, setCopiedAnnId] = useState<string | null>(null);
 
@@ -1872,6 +1961,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         );
         const isPlaceBuiltin = entity?.category === 'place';
         const isTermBuiltin = entity?.category === 'term';
+        const isPeriodBuiltin = entity?.category === 'period';
         return (
           <button
             key={idx}
@@ -1887,12 +1977,16 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   ? 'border-orange-500 ring-2 ring-offset-1 ring-orange-500 bg-orange-100/90 dark:bg-orange-900/65 dark:ring-offset-slate-900 rounded'
                   : isTermBuiltin
                     ? 'border-teal-500 ring-2 ring-offset-1 ring-teal-500 bg-teal-100/90 dark:bg-teal-900/65 dark:ring-offset-slate-900 rounded'
-                    : 'border-indigo-500 ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/90 dark:bg-indigo-900/65 dark:ring-offset-slate-900 rounded'
+                    : isPeriodBuiltin
+                      ? 'border-sky-500 ring-2 ring-offset-1 ring-sky-500 bg-sky-100/90 dark:bg-sky-900/65 dark:ring-offset-slate-900 rounded'
+                      : 'border-indigo-500 ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/90 dark:bg-indigo-900/65 dark:ring-offset-slate-900 rounded'
                 : isPlaceBuiltin
                   ? 'border-dashed border-orange-400/75 dark:border-orange-500/60 hover:border-solid hover:border-orange-500 hover:bg-orange-50/70 dark:hover:bg-orange-950/35'
                   : isTermBuiltin
                     ? 'border-dotted border-teal-500/75 dark:border-teal-500/60 hover:border-solid hover:border-teal-500 hover:bg-teal-50/70 dark:hover:bg-teal-950/35'
-                    : 'border-slate-400/70 dark:border-slate-500/70 hover:border-indigo-500 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/35'
+                    : isPeriodBuiltin
+                      ? 'border-dashed border-sky-400/75 dark:border-sky-500/60 hover:border-solid hover:border-sky-500 hover:bg-sky-50/70 dark:hover:bg-sky-950/35'
+                      : 'border-slate-400/70 dark:border-slate-500/70 hover:border-indigo-500 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/35'
             }`}
           >
             <span>{seg.text}</span>
@@ -2189,6 +2283,16 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             >
               <Tag className="w-3.5 h-3.5 text-teal-300" />
               <span>标名词</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openEntityComposerFromSelection('period')}
+              title="将选中文本标记为时段词条"
+              className="px-2 py-1 rounded-xl hover:bg-white/15 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              <Hourglass className="w-3.5 h-3.5 text-sky-300" />
+              <span>标时段</span>
             </button>
 
             <button
@@ -3069,12 +3173,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               : builtinEntity?.category || 'person';
             const isPlace = category === 'place';
             const isTerm = category === 'term';
+            const isPeriod = category === 'period';
             const domainMode: EntityDomainMode = liveUserMark
               ? normalizeDomainMode(liveUserMark.domainMode)
               : 'classic';
             const name = liveUserMark ? liveUserMark.name : builtinEntity?.name || '';
             const subLabel = liveUserMark
-              ? isPlace || isTerm
+              ? isPlace || isTerm || isPeriod
                 ? liveUserMark.subLabel
                 : getPersonStatusNote(liveUserMark)
               : builtinEntity?.eraOrDates;
@@ -3109,7 +3214,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             const placeChanges = liveUserMark?.placeChanges || [];
             const placeAffiliations = liveUserMark?.placeAffiliations || [];
             const hasStructuredSection =
-              (!isPlace && !isTerm && (experiences.length > 0 || relations.length > 0)) ||
+              (!isPlace && !isTerm && !isPeriod && (experiences.length > 0 || relations.length > 0)) ||
               (isPlace && (placeChanges.length > 0 || placeAffiliations.length > 0));
 
             const findLinkedEntity = (targetName: string, preferredCat: EntityCategory) => {
@@ -3140,15 +3245,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                           ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400'
                           : isTerm
                             ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400'
-                            : isUser
-                              ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            : isPeriod
+                              ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
+                              : isUser
+                                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       {isPlace ? (
                         <MapPin className="w-3.5 h-3.5" />
                       ) : isTerm ? (
                         <Tag className="w-3.5 h-3.5" />
+                      ) : isPeriod ? (
+                        <Hourglass className="w-3.5 h-3.5" />
                       ) : (
                         <User className="w-3.5 h-3.5" />
                       )}
@@ -3161,12 +3270,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                               ? 'text-orange-600 dark:text-orange-400'
                               : isTerm
                                 ? 'text-teal-600 dark:text-teal-400'
-                                : isUser
-                                  ? 'text-indigo-600 dark:text-indigo-400'
-                                  : 'text-slate-500 dark:text-slate-400'
+                                : isPeriod
+                                  ? 'text-sky-600 dark:text-sky-400'
+                                  : isUser
+                                    ? 'text-indigo-600 dark:text-indigo-400'
+                                    : 'text-slate-500 dark:text-slate-400'
                           }
                         >
-                          {isPlace ? '地点' : isTerm ? '专有名词' : isUser ? '人物' : '典籍人物'}
+                          {isPlace ? '地点' : isTerm ? '专有名词' : isPeriod ? '时段' : isUser ? '人物' : '典籍人物'}
                         </span>
                         {isUser && (
                           <>
@@ -3204,7 +3315,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                               ? 'text-orange-700 dark:text-orange-400'
                               : isTerm
                                 ? 'text-teal-700 dark:text-teal-400'
-                                : 'text-blue-600 dark:text-blue-400'
+                                : isPeriod
+                                  ? 'text-sky-700 dark:text-sky-400'
+                                  : 'text-blue-600 dark:text-blue-400'
                           }`}
                         >
                           {role}
@@ -3221,7 +3334,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   </button>
                 </div>
 
-                {!isPlace && !isTerm && (birthText || deathText) && (
+                {!isPlace && !isTerm && !isPeriod && (birthText || deathText) && (
                   <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 text-[11px] tabular-nums font-mono-num text-slate-700 dark:text-slate-200 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                     {calLabel && (
                       <span className="font-sans font-medium text-indigo-600 dark:text-indigo-400">
@@ -3242,40 +3355,77 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                     />
                   ) : !hasStructuredSection ? (
                     <p className="text-xs text-slate-400 leading-relaxed">
-                      {isPlace || isTerm ? '暂无详细备注，可点击编辑或让 AI 考证。' : '暂无详细备注，可点击编辑或让 AI 考据。'}
+                      {isPlace || isTerm || isPeriod ? '暂无详细备注，可点击编辑或让 AI 考证。' : '暂无详细备注，可点击编辑或让 AI 考据。'}
                     </p>
                   ) : null}
 
                   {/* Person: Experiences Table */}
-                  {!isPlace && !isTerm && experiences.length > 0 && (
+                  {!isPlace && !isTerm && !isPeriod && experiences.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         人物经历表（{experiences.length}）
                       </div>
-                      <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-                        <table className="w-full text-left border-collapse text-[11.5px]">
-                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400">
+                      <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 max-h-56 overflow-y-auto">
+                        <table className="w-full table-fixed text-left border-collapse text-[11.5px]">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
                             <tr>
-                              <th className="py-1.5 px-2 font-medium whitespace-nowrap">时间</th>
-                              <th className="py-1.5 px-2 font-medium">经历</th>
+                              <th className="w-[22%] py-1.5 px-2.5 font-medium whitespace-nowrap">时间</th>
+                              <th className="w-[28%] py-1.5 px-2.5 font-medium whitespace-nowrap">地点</th>
+                              <th className="w-[50%] py-1.5 px-2.5 font-medium whitespace-nowrap">经历</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                            {experiences.map((row, idx) => (
-                              <tr key={idx}>
-                                <td className="py-1.5 px-2 align-top text-slate-500 dark:text-slate-400 tabular-nums font-mono-num whitespace-nowrap">
-                                  <div>{row.time || '—'}</div>
-                                  {row.place && (
-                                    <div className="text-[10.5px] font-sans text-orange-600/80 dark:text-orange-400/80 mt-0.5">
-                                      {row.place}
-                                    </div>
-                                  )}
-                                </td>
-                                <td className="py-1.5 px-2 align-top text-slate-700 dark:text-slate-200 leading-relaxed">
-                                  {row.event || '—'}
-                                </td>
-                              </tr>
-                            ))}
+                            {experiences.map((row, idx) => {
+                              const linkedPlace = row.place
+                                ? findLinkedEntity(row.place, 'place')
+                                : undefined;
+                              const linkedPeriod = row.time
+                                ? findLinkedEntity(row.time, 'period')
+                                : undefined;
+                              return (
+                                <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
+                                  <td className="py-2 px-2.5 align-top text-slate-600 dark:text-slate-300 tabular-nums font-mono-num break-words">
+                                    {row.time ? (
+                                      linkedPeriod ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setViewedEntity(linkedPeriod)}
+                                          className="text-left text-sky-600 dark:text-sky-400 hover:underline font-medium"
+                                        >
+                                          {row.time}
+                                        </button>
+                                      ) : (
+                                        row.time
+                                      )
+                                    ) : (
+                                      <span className="text-slate-300 dark:text-slate-600">—</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2.5 align-top break-words">
+                                    {row.place ? (
+                                      linkedPlace ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setViewedEntity(linkedPlace)}
+                                          className="text-left text-orange-600 dark:text-orange-400 hover:underline font-medium"
+                                        >
+                                          {row.place}
+                                        </button>
+                                      ) : (
+                                        <span className="text-orange-600/85 dark:text-orange-400/85">
+                                          {row.place}
+                                        </span>
+                                      )
+                                    ) : (
+                                      <span className="text-slate-300 dark:text-slate-600">—</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2.5 align-top text-slate-700 dark:text-slate-200 leading-relaxed break-words">
+                                    {row.event || <span className="text-slate-300 dark:text-slate-600">—</span>}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -3283,12 +3433,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   )}
 
                   {/* Person: Relations */}
-                  {!isPlace && !isTerm && relations.length > 0 && (
+                  {!isPlace && !isTerm && !isPeriod && relations.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         人物关系（{relations.length}）
                       </div>
-                      <div className="space-y-1">
+                      <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
                         {relations.map((rel, idx) => {
                           const linked = findLinkedEntity(rel.target, 'person');
                           return (
@@ -3332,7 +3482,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         隶属关系（{placeAffiliations.length}）
                       </div>
-                      <div className="space-y-1">
+                      <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
                         {placeAffiliations.map((aff, idx) => {
                           const linked = findLinkedEntity(aff.parent, 'place');
                           return (
@@ -3379,30 +3529,67 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         地点变迁表（{placeChanges.length}）
                       </div>
-                      <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-                        <table className="w-full text-left border-collapse text-[11.5px]">
-                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400">
+                      <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 max-h-56 overflow-y-auto">
+                        <table className="w-full table-fixed text-left border-collapse text-[11.5px]">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
                             <tr>
-                              <th className="py-1.5 px-2 font-medium whitespace-nowrap">时期</th>
-                              <th className="py-1.5 px-2 font-medium">变迁</th>
+                              <th className="w-[22%] py-1.5 px-2.5 font-medium whitespace-nowrap">时期</th>
+                              <th className="w-[28%] py-1.5 px-2.5 font-medium whitespace-nowrap">名称 / 建制</th>
+                              <th className="w-[50%] py-1.5 px-2.5 font-medium whitespace-nowrap">变迁</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                            {placeChanges.map((row, idx) => (
-                              <tr key={idx}>
-                                <td className="py-1.5 px-2 align-top text-slate-500 dark:text-slate-400 tabular-nums font-mono-num whitespace-nowrap">
-                                  <div>{row.time || '—'}</div>
-                                  {row.nameOrStatus && (
-                                    <div className="text-[10.5px] font-sans text-orange-600/85 dark:text-orange-400/85 mt-0.5">
-                                      {row.nameOrStatus}
-                                    </div>
-                                  )}
-                                </td>
-                                <td className="py-1.5 px-2 align-top text-slate-700 dark:text-slate-200 leading-relaxed">
-                                  {row.event || '—'}
-                                </td>
-                              </tr>
-                            ))}
+                            {placeChanges.map((row, idx) => {
+                              const linkedPlace = row.nameOrStatus
+                                ? findLinkedEntity(row.nameOrStatus, 'place')
+                                : undefined;
+                              const linkedPeriod = row.time
+                                ? findLinkedEntity(row.time, 'period')
+                                : undefined;
+                              return (
+                                <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
+                                  <td className="py-2 px-2.5 align-top text-slate-600 dark:text-slate-300 tabular-nums font-mono-num break-words">
+                                    {row.time ? (
+                                      linkedPeriod ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setViewedEntity(linkedPeriod)}
+                                          className="text-left text-sky-600 dark:text-sky-400 hover:underline font-medium"
+                                        >
+                                          {row.time}
+                                        </button>
+                                      ) : (
+                                        row.time
+                                      )
+                                    ) : (
+                                      <span className="text-slate-300 dark:text-slate-600">—</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2.5 align-top break-words">
+                                    {row.nameOrStatus ? (
+                                      linkedPlace ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setViewedEntity(linkedPlace)}
+                                          className="text-left text-orange-600 dark:text-orange-400 hover:underline font-medium"
+                                        >
+                                          {row.nameOrStatus}
+                                        </button>
+                                      ) : (
+                                        <span className="text-orange-600/85 dark:text-orange-400/85">
+                                          {row.nameOrStatus}
+                                        </span>
+                                      )
+                                    ) : (
+                                      <span className="text-slate-300 dark:text-slate-600">—</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2.5 align-top text-slate-700 dark:text-slate-200 leading-relaxed break-words">
+                                    {row.event || <span className="text-slate-300 dark:text-slate-600">—</span>}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -3499,7 +3686,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                           ? `请结合《${book.title}·${chapter.chapterTitle}》背景，考证地点「${name}」的设定/地望与相关剧情或沿革。`
                           : isTerm
                             ? `请结合《${book.title}·${chapter.chapterTitle}》背景，考证专有名词「${name}」的释义、渊源与相关设定。`
-                            : `请结合《${book.title}·${chapter.chapterTitle}》背景，深度介绍「${name}」的生平设定、人物关系与作用。`,
+                            : isPeriod
+                              ? `请结合《${book.title}·${chapter.chapterTitle}》背景，考证时段「${name}」的起止跨度、所属朝代或纪元及主要事件。`
+                              : `请结合《${book.title}·${chapter.chapterTitle}》背景，深度介绍「${name}」的生平设定、人物关系与作用。`,
                         'glossary',
                         undefined,
                         targetParaId ? { paragraphId: targetParaId, quote: name } : undefined
@@ -3510,11 +3699,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                         ? 'bg-orange-600 hover:bg-orange-700'
                         : isTerm
                           ? 'bg-teal-600 hover:bg-teal-700'
-                          : 'bg-blue-600 hover:bg-blue-700'
+                          : isPeriod
+                            ? 'bg-sky-600 hover:bg-sky-700'
+                            : 'bg-blue-600 hover:bg-blue-700'
                     }`}
                   >
                     <Sparkles className="w-3 h-3" />
-                    <span>{isPlace || isTerm ? 'AI 考证' : 'AI 考据'}</span>
+                    <span>{isPlace || isTerm || isPeriod ? 'AI 考证' : 'AI 考据'}</span>
                   </button>
                 </div>
               </div>
@@ -3536,28 +3727,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             ? chapter.paragraphs.find((p) => p.id === entityComposer.paragraphId)?.originalText || ''
             : ''
         }
-        personSuggestions={Array.from(
-          new Set([
-            ...entityMarks
-              .filter((m) => m.bookId === book.id && m.category === 'person')
-              .map((m) => m.name.trim()),
-            ...Object.values(book.entities)
-              .filter((e) => (e.category || 'person') === 'person')
-              .map((e) => e.name.trim()),
-            ...entityMarks.filter((m) => m.category === 'person').map((m) => m.name.trim()),
-          ])
-        ).filter(Boolean)}
-        placeSuggestions={Array.from(
-          new Set([
-            ...entityMarks
-              .filter((m) => m.bookId === book.id && m.category === 'place')
-              .map((m) => m.name.trim()),
-            ...Object.values(book.entities)
-              .filter((e) => e.category === 'place')
-              .map((e) => e.name.trim()),
-            ...entityMarks.filter((m) => m.category === 'place').map((m) => m.name.trim()),
-          ])
-        ).filter(Boolean)}
+        personSuggestions={composerPersonSuggestions}
+        placeSuggestions={composerPlaceSuggestions}
+        relationTypeSuggestions={composerRelationTypeSuggestions}
+        periodSuggestions={composerPeriodSuggestions}
       />
 
       {/* Annotation Composer Modal */}

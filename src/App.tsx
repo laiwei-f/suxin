@@ -656,7 +656,9 @@ function ReaderWorkspace() {
                   ? `请结合《${currentBook.title}》考证地点「${name}」的古今地望与历史沿革。`
                   : category === 'term'
                     ? `请结合《${currentBook.title}》考证专有名词「${name}」的释义、渊源与相关设定。`
-                    : `请结合《${currentBook.title}》介绍历史人物「${name}」的生平事迹与历史影响。`,
+                    : category === 'period'
+                      ? `请结合《${currentBook.title}》考证时段/纪年「${name}」的时间跨度、时代背景与重要事件。`
+                      : `请结合《${currentBook.title}》介绍历史人物「${name}」的生平事迹与历史影响。`,
                 'glossary'
               )
             }

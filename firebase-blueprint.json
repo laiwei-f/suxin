@@ -246,7 +246,7 @@
     },
     "EntityMark": {
       "title": "EntityMark",
-      "description": "User-annotated person, place, or proper noun entity card attached to a paragraph.",
+      "description": "User-annotated person, place, proper noun, or period entity card attached to a paragraph.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -271,7 +271,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["person", "place", "term"]
+          "enum": ["person", "place", "term", "period"]
         },
         "domainMode": {
           "type": "string",
@@ -344,19 +344,19 @@
         },
         "experiences": {
           "type": "array",
-          "description": "Optional chronological experience table rows for person cards (max 30 items)."
+          "description": "Optional chronological experience table rows for person cards (max 60 items)."
         },
         "relations": {
           "type": "array",
-          "description": "Optional interpersonal relationship rows for person cards (max 30 items)."
+          "description": "Optional interpersonal relationship rows for person cards (max 60 items)."
         },
         "placeChanges": {
           "type": "array",
-          "description": "Optional historical change table rows for place cards (max 30 items)."
+          "description": "Optional historical change table rows for place cards (max 60 items)."
         },
         "placeAffiliations": {
           "type": "array",
-          "description": "Optional parent-location/polity affiliation rows for place cards (max 20 items)."
+          "description": "Optional parent-location/polity affiliation rows for place cards (max 60 items)."
         },
         "createdAt": {
           "type": "string",

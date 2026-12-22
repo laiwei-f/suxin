@@ -34,13 +34,14 @@ export function normalizeDomainMode(val: unknown): EntityDomainMode {
 export function normalizeEntityCategory(val: unknown): EntityCategory {
   if (val === 'place') return 'place';
   if (val === 'term') return 'term';
+  if (val === 'period') return 'period';
   return 'person';
 }
 
-export const MAX_ENTITY_EXPERIENCES = 30;
-export const MAX_ENTITY_RELATIONS = 30;
-export const MAX_ENTITY_PLACE_CHANGES = 30;
-export const MAX_ENTITY_PLACE_AFFILIATIONS = 20;
+export const MAX_ENTITY_EXPERIENCES = 60;
+export const MAX_ENTITY_RELATIONS = 60;
+export const MAX_ENTITY_PLACE_CHANGES = 60;
+export const MAX_ENTITY_PLACE_AFFILIATIONS = 60;
 
 export function normalizeExperiences(val: unknown): EntityExperienceItem[] {
   if (!Array.isArray(val)) return [];
@@ -355,7 +356,7 @@ export function getEntityInlineDisplayText(
     | 'deathDay'
   >
 ): string {
-  if (mark.category === 'place' || mark.category === 'term') {
+  if (mark.category === 'place' || mark.category === 'term' || mark.category === 'period') {
     return (mark.subLabel || '').trim();
   }
 

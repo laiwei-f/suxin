@@ -3,6 +3,7 @@ import {
   ArrowDownUp,
   ArrowUpRight,
   BookOpen,
+  Hourglass,
   Download,
   Edit3,
   GitFork,
@@ -415,14 +416,16 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
     let people = 0;
     let places = 0;
     let terms = 0;
+    let periods = 0;
     let userCount = 0;
     for (const r of allRecords) {
       if (r.category === 'place') places++;
       else if (r.category === 'term') terms++;
+      else if (r.category === 'period') periods++;
       else people++;
       if (r.source === 'user') userCount++;
     }
-    return { total: allRecords.length, people, places, terms, userCount };
+    return { total: allRecords.length, people, places, terms, periods, userCount };
   }, [allRecords]);
 
   const hasActiveFilters =
@@ -456,9 +459,16 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
   };
 
   const handleExportMarkdown = () => {
-    const lines = ['# 素心读鉴 · 人物、地点与专有名词辑录', ''];
+    const lines = ['# 素心读鉴 · 人物、地点、专有名词与时段辑录', ''];
     for (const item of filteredAndSorted) {
-      const tag = item.category === 'place' ? '地点' : item.category === 'term' ? '专有名词' : '人物';
+      const tag =
+        item.category === 'place'
+          ? '地点'
+          : item.category === 'term'
+            ? '专有名词'
+            : item.category === 'period'
+              ? '时段'
+              : '人物';
       const modeTag = item.domainMode === 'fiction' ? '小说' : '古籍';
       const src = item.source === 'user' ? '自建' : '内置';
       const calLabel = formatCalendarLabel(item.calendar, item.calendarDetail);
@@ -497,7 +507,15 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
           );
         }
       } else if (item.subLabel) {
-        lines.push(`- **${item.category === 'term' ? '类别 / 标签' : '地域 / 地望'}**：${item.subLabel}`);
+        lines.push(
+          `- **${
+            item.category === 'term'
+              ? '类别 / 标签'
+              : item.category === 'period'
+                ? '起止跨度'
+                : '地域 / 地望'
+          }**：${item.subLabel}`
+        );
       }
       if (item.bio) lines.push(`\n${item.bio}`);
       if (item.category === 'person' && item.experiences.length > 0) {
@@ -557,6 +575,65 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
     };
   }, [books, editingDraft]);
 
+  const composerPersonSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          allRecords
+            .filter((r) => r.category === 'person')
+            .map((r) => r.name.trim())
+            .filter(Boolean)
+        )
+      ),
+    [allRecords]
+  );
+
+  const composerPlaceSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...allRecords
+            .filter((r) => r.category === 'place')
+            .map((r) => r.name.trim()),
+          ...allRecords.flatMap((r) => [
+            ...(r.experiences || []).map((ex) => (ex.place || '').trim()),
+            ...(r.placeAffiliations || []).map((af) => af.parent.trim()),
+            ...(r.placeChanges || []).map((ch) => (ch.nameOrStatus || '').trim()),
+          ]),
+        ])
+      ).filter(Boolean),
+    [allRecords]
+  );
+
+  const composerRelationTypeSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          allRecords
+            .filter((r) => r.category === 'person')
+            .flatMap((r) => (r.relations || []).map((rel) => rel.type.trim()))
+        )
+      ).filter(Boolean),
+    [allRecords]
+  );
+
+  const composerPeriodSuggestions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...allRecords
+            .filter((r) => r.category === 'period')
+            .map((r) => r.name.trim()),
+          ...allRecords.flatMap((r) => [
+            ...(r.experiences || []).map((ex) => (ex.time || '').trim()),
+            ...(r.placeChanges || []).map((ch) => (ch.time || '').trim()),
+            ...(r.placeAffiliations || []).map((af) => (af.period || '').trim()),
+          ]),
+        ])
+      ).filter(Boolean),
+    [allRecords]
+  );
+
   return (
     <div className="max-w-6xl mx-auto w-full py-6 px-4 space-y-5">
       {/* Header */}
@@ -567,7 +644,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
             全库共 {countsSummary.total} 条记录（人物 {countsSummary.people} · 地点{' '}
-            {countsSummary.places} · 专有名词 {countsSummary.terms} · 自建标记 {countsSummary.userCount}）
+            {countsSummary.places} · 专有名词 {countsSummary.terms} · 时段 {countsSummary.periods} · 自建标记 {countsSummary.userCount}）
           </p>
         </div>
 
@@ -606,6 +683,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                   { id: 'person', label: '人物' },
                   { id: 'place', label: '地点' },
                   { id: 'term', label: '专有名词' },
+                  { id: 'period', label: '时段' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -621,6 +699,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                   {opt.id === 'person' && <User className="w-3 h-3 text-indigo-500" />}
                   {opt.id === 'place' && <MapPin className="w-3 h-3 text-orange-600" />}
                   {opt.id === 'term' && <Tag className="w-3 h-3 text-teal-600" />}
+                  {opt.id === 'period' && <Hourglass className="w-3 h-3 text-sky-600" />}
                   <span>{opt.label}</span>
                 </button>
               ))}
@@ -802,7 +881,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
             没有符合当前多重筛选条件的词条记录
           </p>
           <p className="text-xs text-slate-400">
-            在阅读界面划选任意文本点击“标人物 / 标地点 / 标名词”，即可切换古籍或小说模式补充词条。
+            在阅读界面划选任意文本点击“标人物 / 标地点 / 标名词 / 标时段”，即可切换古籍或小说模式补充词条。
           </p>
           {hasActiveFilters && (
             <button
@@ -820,6 +899,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
           {filteredAndSorted.map((item) => {
             const isPlace = item.category === 'place';
             const isTerm = item.category === 'term';
+            const isPeriod = item.category === 'period';
             const isUser = item.source === 'user';
             const calLabel = formatCalendarLabel(item.calendar, item.calendarDetail);
             const birthText = formatLifeDate(
@@ -841,7 +921,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
               item.category === 'person' ? getPersonStatusNote(item) : item.subLabel;
 
             const metaSegments = [
-              isPlace ? '地点' : isTerm ? '专有名词' : '人物',
+              isPlace ? '地点' : isTerm ? '专有名词' : isPeriod ? '时段' : '人物',
               isUser ? (item.domainMode === 'fiction' ? '小说' : '古籍') : '内置',
               calLabel,
               item.category === 'person' && (birthText || deathText) ? statusNote : '',
@@ -863,13 +943,17 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                             ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400'
                             : isTerm
                               ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400'
-                              : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                              : isPeriod
+                                ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
+                                : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
                         }`}
                       >
                         {isPlace ? (
                           <MapPin className="w-2.5 h-2.5" />
                         ) : isTerm ? (
                           <Tag className="w-2.5 h-2.5" />
+                        ) : isPeriod ? (
+                          <Hourglass className="w-2.5 h-2.5" />
                         ) : (
                           <User className="w-2.5 h-2.5" />
                         )}
@@ -907,7 +991,9 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                           ? 'text-orange-700 dark:text-orange-400'
                           : isTerm
                             ? 'text-teal-700 dark:text-teal-400'
-                            : 'text-blue-600 dark:text-blue-400'
+                            : isPeriod
+                              ? 'text-sky-700 dark:text-sky-400'
+                              : 'text-blue-600 dark:text-blue-400'
                       }`}
                     >
                       {item.role}
@@ -931,7 +1017,9 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                       className={`text-[11px] truncate ${
                         isTerm
                           ? 'text-teal-700/85 dark:text-teal-400/90'
-                          : 'text-orange-700/85 dark:text-orange-400/90'
+                          : isPeriod
+                            ? 'text-sky-700/85 dark:text-sky-400/90 tabular-nums font-mono-num'
+                            : 'text-orange-700/85 dark:text-orange-400/90'
                       }`}
                     >
                       {item.subLabel}
@@ -1085,22 +1173,10 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
         bookTitle={editingBookContext.bookTitle}
         chapterTitle={editingBookContext.chapterTitle}
         contextText={editingBookContext.contextText}
-        personSuggestions={Array.from(
-          new Set(
-            allRecords
-              .filter((r) => r.category === 'person')
-              .map((r) => r.name.trim())
-              .filter(Boolean)
-          )
-        )}
-        placeSuggestions={Array.from(
-          new Set(
-            allRecords
-              .filter((r) => r.category === 'place')
-              .map((r) => r.name.trim())
-              .filter(Boolean)
-          )
-        )}
+        personSuggestions={composerPersonSuggestions}
+        placeSuggestions={composerPlaceSuggestions}
+        relationTypeSuggestions={composerRelationTypeSuggestions}
+        periodSuggestions={composerPeriodSuggestions}
         onSave={async (draft) => {
           if (draft.markId) {
             await onUpdateEntityMark(draft.markId, {

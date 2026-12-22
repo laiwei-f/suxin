@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
-import { ArrowUpRight, BookOpenCheck, MapPin, Search, Sparkles, Tag, User, Users, X } from 'lucide-react';
+import { ArrowUpRight, BookOpenCheck, Hourglass, MapPin, Search, Sparkles, Tag, User, Users, X } from 'lucide-react';
 import { getAiAnnotationKind } from '../lib/annotationAnchor';
 import { stripMarkdownPreview } from './MarkdownContent';
 import {
@@ -388,6 +388,9 @@ export const EntitiesModal: React.FC<{
   const termCount =
     bookUserMarks.filter((m) => m.category === 'term').length +
     builtinEntities.filter((e) => e.category === 'term').length;
+  const periodCount =
+    bookUserMarks.filter((m) => m.category === 'period').length +
+    builtinEntities.filter((e) => e.category === 'period').length;
 
   return (
     <div
@@ -408,7 +411,7 @@ export const EntitiesModal: React.FC<{
                 名物词条 · 《{book.title}》
               </h3>
               <p className="text-[11px] text-slate-400 truncate">
-                划选正文可随时标记人物、地点或专有名词，点击右侧回溯可定位到原文段落
+                划选正文可随时标记人物、地点、专有名词或时段，点击右侧回溯可定位到原文段落
               </p>
             </div>
           </div>
@@ -433,7 +436,7 @@ export const EntitiesModal: React.FC<{
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
-              全部 ({personCount + placeCount + termCount})
+              全部 ({personCount + placeCount + termCount + periodCount})
             </button>
             <button
               type="button"
@@ -471,6 +474,18 @@ export const EntitiesModal: React.FC<{
               <Tag className="w-3 h-3" />
               <span>专有名词 ({termCount})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setFilterCat('period')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap tabular-nums ${
+                filterCat === 'period'
+                  ? 'bg-white dark:bg-slate-700 text-sky-600 dark:text-sky-300 shadow-xs'
+                  : 'text-slate-500 hover:text-sky-600'
+              }`}
+            >
+              <Hourglass className="w-3 h-3" />
+              <span>时段 ({periodCount})</span>
+            </button>
           </div>
 
           <span className="text-[11px] text-slate-400 tabular-nums hidden sm:inline">
@@ -481,14 +496,15 @@ export const EntitiesModal: React.FC<{
         <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 content-start">
           {combined.length === 0 ? (
             <div className="col-span-full py-12 text-center text-xs text-slate-400">
-              当前分类暂无词条；在阅读正文划选文本，点击“标人物 / 标地点 / 标名词”即可添加。
+              当前分类暂无词条；在阅读正文划选文本，点击“标人物 / 标地点 / 标名词 / 标时段”即可添加。
             </div>
           ) : (
             combined.map((ent) => {
               const isPlace = ent.category === 'place';
               const isTerm = ent.category === 'term';
+              const isPeriod = ent.category === 'period';
               const metaParts = [
-                isPlace ? '地点' : isTerm ? '专有名词' : '人物',
+                isPlace ? '地点' : isTerm ? '专有名词' : isPeriod ? '时段' : '人物',
                 ent.source === 'user' ? (ent.domainMode === 'fiction' ? '小说' : '古籍') : '内置',
                 ent.source === 'user' ? '自建' : '',
                 ent.calendarLabel,
@@ -509,13 +525,17 @@ export const EntitiesModal: React.FC<{
                               ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400'
                               : isTerm
                                 ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400'
-                                : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                                : isPeriod
+                                  ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
+                                  : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
                           }`}
                         >
                           {isPlace ? (
                             <MapPin className="w-2.5 h-2.5" />
                           ) : isTerm ? (
                             <Tag className="w-2.5 h-2.5" />
+                          ) : isPeriod ? (
+                            <Hourglass className="w-2.5 h-2.5" />
                           ) : (
                             <User className="w-2.5 h-2.5" />
                           )}
@@ -550,14 +570,16 @@ export const EntitiesModal: React.FC<{
                             ? 'text-orange-700 dark:text-orange-400'
                             : isTerm
                               ? 'text-teal-700 dark:text-teal-400'
-                              : 'text-blue-600 dark:text-blue-400'
+                              : isPeriod
+                                ? 'text-sky-700 dark:text-sky-400'
+                                : 'text-blue-600 dark:text-blue-400'
                         }`}
                       >
                         {ent.role}
                       </div>
                     )}
 
-                    {!isPlace && !isTerm && (ent.birthText || ent.deathText) && (
+                    {!isPlace && !isTerm && !isPeriod && (ent.birthText || ent.deathText) && (
                       <div className="text-[11px] tabular-nums font-mono-num text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2">
                         {ent.birthText && <span>生 {ent.birthText}</span>}
                         {ent.deathText && <span>逝 {ent.deathText}</span>}
@@ -567,7 +589,7 @@ export const EntitiesModal: React.FC<{
                     <p className="text-[11.5px] text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
                       {ent.bio ? stripMarkdownPreview(ent.bio) : '暂无备注'}
                     </p>
-                    {!isPlace && !isTerm && (ent.expCount > 0 || ent.relCount > 0) && (
+                    {!isPlace && !isTerm && !isPeriod && (ent.expCount > 0 || ent.relCount > 0) && (
                       <div className="text-[10.5px] text-indigo-600/85 dark:text-indigo-300/85 tabular-nums flex flex-wrap gap-x-2">
                         {ent.expCount > 0 && <span>经历 {ent.expCount} 条</span>}
                         {ent.relCount > 0 && <span>关系 {ent.relCount} 条</span>}
@@ -596,7 +618,7 @@ export const EntitiesModal: React.FC<{
                       className="font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-1 transition-colors whitespace-nowrap"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>{isPlace ? '考证地理' : isTerm ? '考证词条' : 'AI 考据'}</span>
+                      <span>{isPlace ? '考证地理' : isTerm ? '考证词条' : isPeriod ? '考证时段' : 'AI 考据'}</span>
                     </button>
 
                     {ent.chapterId && ent.paragraphId && (

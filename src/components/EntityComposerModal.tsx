@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BookOpen,
   ChevronDown,
   ChevronUp,
+  Hourglass,
   Feather,
   Loader2,
   MapPin,
@@ -139,6 +141,534 @@ export function draftFromUserEntityMark(mark: UserEntityMark): EntityComposerDra
   };
 }
 
+const MAX_COMBO_RENDER_ITEMS = 60;
+
+interface SearchableComboInputProps {
+  value: string;
+  options: string[];
+  placeholder: string;
+  maxLength: number;
+  className?: string;
+  focusRingClass?: string;
+  onChange: (nextVal: string) => void;
+}
+
+const SearchableComboInput: React.FC<SearchableComboInputProps> = React.memo(({
+  value,
+  options,
+  placeholder,
+  maxLength,
+  className = '',
+  focusRingClass = 'focus:ring-indigo-500/30',
+  onChange,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [isFiltering, setIsFiltering] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [menuStyle, setMenuStyle] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+    openUp: boolean;
+    arrowLeft: number;
+  } | null>(null);
+
+  const { filteredOptions, totalMatched } = useMemo(() => {
+    if (!open) return { filteredOptions: [] as string[], totalMatched: 0 };
+    const q = value.trim().toLowerCase();
+    const matched = !isFiltering || !q
+      ? options
+      : options.filter((opt) => opt.toLowerCase().includes(q));
+    return {
+      filteredOptions: matched.slice(0, MAX_COMBO_RENDER_ITEMS),
+      totalMatched: matched.length,
+    };
+  }, [open, options, value, isFiltering]);
+
+  const updatePosition = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const gap = 7;
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+    const spaceBelow = viewportH - rect.bottom - gap - 10;
+    const spaceAbove = rect.top - gap - 10;
+    const openUp = spaceBelow < 150 && spaceAbove > spaceBelow;
+    const desiredWidth = Math.min(Math.max(rect.width, 132), Math.min(rect.width + 24, 220), viewportW - 16);
+    const left = Math.max(8, Math.min(rect.left, viewportW - desiredWidth - 8));
+    const maxHeight = Math.max(96, Math.min(200, openUp ? spaceAbove : spaceBelow));
+    const arrowLeft = Math.max(16, Math.min(desiredWidth - 16, rect.left + Math.min(rect.width / 2, 48) - left));
+
+    setMenuStyle({
+      top: openUp ? rect.top - gap : rect.bottom + gap,
+      left,
+      width: desiredWidth,
+      maxHeight,
+      openUp,
+      arrowLeft,
+    });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    updatePosition();
+
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        containerRef.current?.contains(target) ||
+        menuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setOpen(false);
+      setIsFiltering(false);
+    };
+
+    const handleScrollOrResize = () => updatePosition();
+
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
+    };
+  }, [open]);
+
+  const handleSelect = (opt: string) => {
+    onChange(opt);
+    setOpen(false);
+    setIsFiltering(false);
+    setActiveIndex(-1);
+  };
+
+  const trimmed = value.trim();
+  const hasExactMatch = options.some((opt) => opt === trimmed);
+
+  return (
+    <div ref={containerRef} className={`relative min-w-0 ${className}`}>
+      <input
+        ref={inputRef}
+        type="text"
+        maxLength={maxLength}
+        value={value}
+        onFocus={() => {
+          setIsFiltering(false);
+          setActiveIndex(-1);
+          setOpen(true);
+        }}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setIsFiltering(true);
+          setActiveIndex(-1);
+          if (!open) setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            setOpen(false);
+            setIsFiltering(false);
+            return;
+          }
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (!open) {
+              setOpen(true);
+              setIsFiltering(false);
+              setActiveIndex(0);
+              return;
+            }
+            if (filteredOptions.length > 0) {
+              setActiveIndex((prev) => (prev + 1) % filteredOptions.length);
+            }
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            if (!open || filteredOptions.length === 0) return;
+            e.preventDefault();
+            setActiveIndex((prev) => (prev <= 0 ? filteredOptions.length - 1 : prev - 1));
+            return;
+          }
+          if (e.key === 'Enter' && open && activeIndex >= 0 && filteredOptions[activeIndex]) {
+            e.preventDefault();
+            handleSelect(filteredOptions[activeIndex]);
+          }
+        }}
+        placeholder={placeholder}
+        className={`w-full h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-2 pr-6 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 ${focusRingClass}`}
+      />
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="展开候选项"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          if (open && !isFiltering) {
+            setOpen(false);
+          } else {
+            setIsFiltering(false);
+            setActiveIndex(-1);
+            setOpen(true);
+            inputRef.current?.focus();
+          }
+        }}
+        className="absolute right-0.5 top-1/2 -translate-y-1/2 w-5 h-6 flex items-center justify-center rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+      >
+        <ChevronDown className={`w-3 h-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+
+      {open &&
+        menuStyle &&
+        (filteredOptions.length > 0 || (trimmed !== '' && !hasExactMatch)) &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{
+              position: 'fixed',
+              top: menuStyle.openUp ? undefined : menuStyle.top,
+              bottom: menuStyle.openUp ? window.innerHeight - menuStyle.top : undefined,
+              left: menuStyle.left,
+              width: menuStyle.width,
+              zIndex: 80,
+            }}
+            className="rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-[0_8px_24px_rgba(15,23,42,0.12)]"
+          >
+            {!menuStyle.openUp && (
+              <span
+                aria-hidden="true"
+                style={{ left: menuStyle.arrowLeft }}
+                className="pointer-events-none absolute -top-[5px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-white dark:bg-slate-900 border-l border-t border-slate-200/90 dark:border-slate-700"
+              />
+            )}
+            <div
+              style={{ maxHeight: menuStyle.maxHeight }}
+              className="overflow-y-auto py-1 relative z-10"
+            >
+              {filteredOptions.map((opt, i) => {
+                const isSelected = opt === trimmed;
+                const isActive = i === activeIndex;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelect(opt);
+                    }}
+                    onMouseEnter={() => setActiveIndex(i)}
+                    className={`w-full px-2.5 py-1.5 text-left text-xs leading-snug truncate transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200'
+                        : isSelected
+                          ? 'bg-slate-50 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 font-medium'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+              {totalMatched > MAX_COMBO_RENDER_ITEMS && (
+                <div className="px-2.5 py-1 text-[10.5px] text-slate-400 border-t border-slate-100 dark:border-slate-800">
+                  共 {totalMatched} 项，输入关键词可筛选
+                </div>
+              )}
+              {trimmed !== '' && !hasExactMatch && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSelect(trimmed);
+                  }}
+                  className={`w-full px-2.5 py-1.5 text-left text-[11px] leading-snug truncate text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 ${
+                    filteredOptions.length > 0
+                      ? 'border-t border-slate-100 dark:border-slate-800 mt-0.5 pt-1.5'
+                      : ''
+                  }`}
+                >
+                  使用自定义：<span className="font-medium text-slate-800 dark:text-slate-100">{trimmed}</span>
+                </button>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+});
+
+SearchableComboInput.displayName = 'SearchableComboInput';
+
+interface ExperienceRowProps {
+  index: number;
+  row: EntityExperienceItem;
+  periodOptions: string[];
+  placeOptions: string[];
+  onPatch: (index: number, patch: Partial<EntityExperienceItem>) => void;
+  onRemove: (index: number) => void;
+}
+
+const ExperienceRow: React.FC<ExperienceRowProps> = React.memo(({
+  index,
+  row,
+  periodOptions,
+  placeOptions,
+  onPatch,
+  onRemove,
+}) => {
+  const handleTimeChange = useCallback(
+    (nextTime: string) => onPatch(index, { time: nextTime }),
+    [index, onPatch]
+  );
+  const handlePlaceChange = useCallback(
+    (nextPlace: string) => onPatch(index, { place: nextPlace }),
+    [index, onPatch]
+  );
+
+  return (
+    <div className="grid grid-cols-12 gap-1.5 items-center">
+      <SearchableComboInput
+        value={row.time}
+        options={periodOptions}
+        placeholder="输入或选择时段"
+        maxLength={40}
+        className="col-span-5 sm:col-span-3"
+        focusRingClass="focus:ring-sky-500/30"
+        onChange={handleTimeChange}
+      />
+      <SearchableComboInput
+        value={row.place || ''}
+        options={placeOptions}
+        placeholder="输入或选择地点"
+        maxLength={60}
+        className="col-span-6 sm:col-span-3"
+        onChange={handlePlaceChange}
+      />
+      <button
+        type="button"
+        title="删除该条经历"
+        onClick={() => onRemove(index)}
+        className="col-span-1 sm:order-last h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+      <input
+        type="text"
+        maxLength={240}
+        value={row.event}
+        onChange={(e) => onPatch(index, { event: e.target.value })}
+        placeholder="事件、任职或转折…"
+        className="col-span-12 sm:col-span-5 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+      />
+    </div>
+  );
+});
+
+ExperienceRow.displayName = 'ExperienceRow';
+
+interface RelationRowProps {
+  index: number;
+  row: EntityRelationItem;
+  personOptions: string[];
+  relationTypeOptions: string[];
+  onPatch: (index: number, patch: Partial<EntityRelationItem>) => void;
+  onRemove: (index: number) => void;
+}
+
+const RelationRow: React.FC<RelationRowProps> = React.memo(({
+  index,
+  row,
+  personOptions,
+  relationTypeOptions,
+  onPatch,
+  onRemove,
+}) => {
+  const handleTargetChange = useCallback(
+    (nextTarget: string) => onPatch(index, { target: nextTarget }),
+    [index, onPatch]
+  );
+  const handleTypeChange = useCallback(
+    (nextType: string) => onPatch(index, { type: nextType }),
+    [index, onPatch]
+  );
+
+  return (
+    <div className="grid grid-cols-12 gap-1.5 items-center">
+      <SearchableComboInput
+        value={row.target}
+        options={personOptions}
+        placeholder="输入或选择人物"
+        maxLength={60}
+        className="col-span-6 sm:col-span-4"
+        onChange={handleTargetChange}
+      />
+      <SearchableComboInput
+        value={row.type}
+        options={relationTypeOptions}
+        placeholder="输入或选择关系"
+        maxLength={40}
+        className="col-span-5 sm:col-span-3"
+        onChange={handleTypeChange}
+      />
+      <button
+        type="button"
+        title="删除该条关系"
+        onClick={() => onRemove(index)}
+        className="col-span-1 sm:order-last h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+      <input
+        type="text"
+        maxLength={160}
+        value={row.note || ''}
+        onChange={(e) => onPatch(index, { note: e.target.value })}
+        placeholder="关系备注或阶段变化…"
+        className="col-span-12 sm:col-span-4 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+      />
+    </div>
+  );
+});
+
+RelationRow.displayName = 'RelationRow';
+
+interface PlaceChangeRowProps {
+  index: number;
+  row: EntityPlaceChangeItem;
+  periodOptions: string[];
+  placeOptions: string[];
+  onPatch: (index: number, patch: Partial<EntityPlaceChangeItem>) => void;
+  onRemove: (index: number) => void;
+}
+
+const PlaceChangeRow: React.FC<PlaceChangeRowProps> = React.memo(({
+  index,
+  row,
+  periodOptions,
+  placeOptions,
+  onPatch,
+  onRemove,
+}) => {
+  const handleTimeChange = useCallback(
+    (nextVal: string) => onPatch(index, { time: nextVal }),
+    [index, onPatch]
+  );
+  const handleNameOrStatusChange = useCallback(
+    (nextVal: string) => onPatch(index, { nameOrStatus: nextVal }),
+    [index, onPatch]
+  );
+
+  return (
+    <div className="grid grid-cols-12 gap-1.5 items-center">
+      <SearchableComboInput
+        value={row.time}
+        options={periodOptions}
+        placeholder="输入或选择时段"
+        maxLength={40}
+        className="col-span-5 sm:col-span-3"
+        focusRingClass="focus:ring-sky-500/30"
+        onChange={handleTimeChange}
+      />
+      <SearchableComboInput
+        value={row.nameOrStatus || ''}
+        options={placeOptions}
+        placeholder="输入或选择名称"
+        maxLength={60}
+        className="col-span-6 sm:col-span-3"
+        focusRingClass="focus:ring-orange-500/30"
+        onChange={handleNameOrStatusChange}
+      />
+      <button
+        type="button"
+        title="删除该条变迁"
+        onClick={() => onRemove(index)}
+        className="col-span-1 sm:order-last h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+      <input
+        type="text"
+        maxLength={240}
+        value={row.event}
+        onChange={(e) => onPatch(index, { event: e.target.value })}
+        placeholder="易名、归属更迭或重大事件…"
+        className="col-span-12 sm:col-span-5 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
+      />
+    </div>
+  );
+});
+
+PlaceChangeRow.displayName = 'PlaceChangeRow';
+
+interface PlaceAffiliationRowProps {
+  index: number;
+  row: EntityPlaceAffiliationItem;
+  isFiction: boolean;
+  placeOptions: string[];
+  onPatch: (index: number, patch: Partial<EntityPlaceAffiliationItem>) => void;
+  onRemove: (index: number) => void;
+}
+
+const PlaceAffiliationRow: React.FC<PlaceAffiliationRowProps> = React.memo(({
+  index,
+  row,
+  isFiction,
+  placeOptions,
+  onPatch,
+  onRemove,
+}) => {
+  const handleParentChange = useCallback(
+    (nextParent: string) => onPatch(index, { parent: nextParent }),
+    [index, onPatch]
+  );
+
+  return (
+    <div className="grid grid-cols-12 gap-1.5 items-center">
+      <SearchableComboInput
+        value={row.parent}
+        options={placeOptions}
+        placeholder={isFiction ? '如：菲托亚领 / 阿斯拉王国' : '如：晋国 / 河东道'}
+        maxLength={60}
+        className="col-span-6 sm:col-span-4"
+        focusRingClass="focus:ring-orange-500/30"
+        onChange={handleParentChange}
+      />
+      <input
+        type="text"
+        maxLength={40}
+        value={row.period || ''}
+        onChange={(e) => onPatch(index, { period: e.target.value })}
+        placeholder={isFiction ? '如：第一卷' : '如：春秋时期'}
+        className="col-span-5 sm:col-span-3 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
+      />
+      <button
+        type="button"
+        title="删除该条隶属"
+        onClick={() => onRemove(index)}
+        className="col-span-1 sm:order-last h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+      <input
+        type="text"
+        maxLength={160}
+        value={row.note || ''}
+        onChange={(e) => onPatch(index, { note: e.target.value })}
+        placeholder="辖治或从属说明…"
+        className="col-span-12 sm:col-span-4 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
+      />
+    </div>
+  );
+});
+
+PlaceAffiliationRow.displayName = 'PlaceAffiliationRow';
+
 interface EntityComposerModalProps {
   draft: EntityComposerDraft | null;
   onChange: React.Dispatch<React.SetStateAction<EntityComposerDraft | null>>;
@@ -149,6 +679,8 @@ interface EntityComposerModalProps {
   contextText?: string;
   personSuggestions?: string[];
   placeSuggestions?: string[];
+  periodSuggestions?: string[];
+  relationTypeSuggestions?: string[];
 }
 
 export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
@@ -161,6 +693,8 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
   contextText = '',
   personSuggestions = [],
   placeSuggestions = [],
+  periodSuggestions = [],
+  relationTypeSuggestions = [],
 }) => {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -187,10 +721,137 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
     setAiError(null);
   }, [draft?.markId, draft?.mode, draft?.paragraphId, draft?.name]);
 
+  const draftNameTrimmed = draft?.name.trim() || '';
+  const availablePersons = useMemo(
+    () =>
+      Array.from(new Set(personSuggestions.map((s) => s.trim()).filter(Boolean))).filter(
+        (n) => n !== draftNameTrimmed
+      ),
+    [personSuggestions, draftNameTrimmed]
+  );
+
+  const availablePlaces = useMemo(
+    () =>
+      Array.from(new Set(placeSuggestions.map((s) => s.trim()).filter(Boolean))).filter(
+        (n) => n !== draftNameTrimmed
+      ),
+    [placeSuggestions, draftNameTrimmed]
+  );
+
+  const availablePeriods = useMemo(
+    () => Array.from(new Set(periodSuggestions.map((s) => s.trim()).filter(Boolean))),
+    [periodSuggestions]
+  );
+
+  const availableRelationTypes = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...PERSON_RELATION_PRESETS,
+          ...relationTypeSuggestions.map((s) => s.trim()).filter(Boolean),
+        ])
+      ),
+    [relationTypeSuggestions]
+  );
+
+  const handlePatchExperience = useCallback(
+    (index: number, patch: Partial<EntityExperienceItem>) => {
+      onChange((prev) => {
+        if (!prev) return prev;
+        const next = prev.experiences.slice();
+        next[index] = { ...next[index], ...patch };
+        return { ...prev, experiences: next };
+      });
+    },
+    [onChange]
+  );
+
+  const handleRemoveExperience = useCallback(
+    (index: number) => {
+      onChange((prev) =>
+        prev
+          ? { ...prev, experiences: prev.experiences.filter((_, i) => i !== index) }
+          : prev
+      );
+    },
+    [onChange]
+  );
+
+  const handlePatchRelation = useCallback(
+    (index: number, patch: Partial<EntityRelationItem>) => {
+      onChange((prev) => {
+        if (!prev) return prev;
+        const next = prev.relations.slice();
+        next[index] = { ...next[index], ...patch };
+        return { ...prev, relations: next };
+      });
+    },
+    [onChange]
+  );
+
+  const handleRemoveRelation = useCallback(
+    (index: number) => {
+      onChange((prev) =>
+        prev ? { ...prev, relations: prev.relations.filter((_, i) => i !== index) } : prev
+      );
+    },
+    [onChange]
+  );
+
+  const handlePatchPlaceChange = useCallback(
+    (index: number, patch: Partial<EntityPlaceChangeItem>) => {
+      onChange((prev) => {
+        if (!prev) return prev;
+        const next = prev.placeChanges.slice();
+        next[index] = { ...next[index], ...patch };
+        return { ...prev, placeChanges: next };
+      });
+    },
+    [onChange]
+  );
+
+  const handleRemovePlaceChange = useCallback(
+    (index: number) => {
+      onChange((prev) =>
+        prev
+          ? { ...prev, placeChanges: prev.placeChanges.filter((_, i) => i !== index) }
+          : prev
+      );
+    },
+    [onChange]
+  );
+
+  const handlePatchPlaceAffiliation = useCallback(
+    (index: number, patch: Partial<EntityPlaceAffiliationItem>) => {
+      onChange((prev) => {
+        if (!prev) return prev;
+        const next = prev.placeAffiliations.slice();
+        next[index] = { ...next[index], ...patch };
+        return { ...prev, placeAffiliations: next };
+      });
+    },
+    [onChange]
+  );
+
+  const handleRemovePlaceAffiliation = useCallback(
+    (index: number) => {
+      onChange((prev) =>
+        prev
+          ? {
+              ...prev,
+              placeAffiliations: prev.placeAffiliations.filter((_, i) => i !== index),
+            }
+          : prev
+      );
+    },
+    [onChange]
+  );
+
   if (!draft) return null;
 
   const isPlace = draft.category === 'place';
   const isTerm = draft.category === 'term';
+  const isPeriod = draft.category === 'period';
   const isFiction = draft.domainMode === 'fiction';
 
   const birthPreview = formatLifeDate(
@@ -534,11 +1195,11 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
         <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-3">
           {/* Compact Dual Switches */}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <div className="sm:col-span-7 grid grid-cols-3 gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+            <div className="sm:col-span-8 grid grid-cols-4 gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => onChange({ ...draft, category: 'person' })}
-                className={`py-1.5 px-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                className={`py-1.5 px-1 rounded-md text-xs font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
                   draft.category === 'person'
                     ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'
@@ -550,7 +1211,7 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
               <button
                 type="button"
                 onClick={() => onChange({ ...draft, category: 'place' })}
-                className={`py-1.5 px-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                className={`py-1.5 px-1 rounded-md text-xs font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
                   draft.category === 'place'
                     ? 'bg-white dark:bg-slate-700 text-orange-600 dark:text-orange-300 shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'
@@ -562,7 +1223,7 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
               <button
                 type="button"
                 onClick={() => onChange({ ...draft, category: 'term' })}
-                className={`py-1.5 px-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                className={`py-1.5 px-1 rounded-md text-xs font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
                   draft.category === 'term'
                     ? 'bg-white dark:bg-slate-700 text-teal-600 dark:text-teal-300 shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'
@@ -571,9 +1232,21 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                 <Tag className="w-3.5 h-3.5 shrink-0" />
                 <span>名词卡</span>
               </button>
+              <button
+                type="button"
+                onClick={() => onChange({ ...draft, category: 'period' })}
+                className={`py-1.5 px-1 rounded-md text-xs font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                  draft.category === 'period'
+                    ? 'bg-white dark:bg-slate-700 text-sky-600 dark:text-sky-300 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'
+                }`}
+              >
+                <Hourglass className="w-3.5 h-3.5 shrink-0" />
+                <span>时段卡</span>
+              </button>
             </div>
 
-            <div className="sm:col-span-5 grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+            <div className="sm:col-span-4 grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => onChange({ ...draft, domainMode: 'classic' })}
@@ -613,9 +1286,13 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                     ? isFiction
                       ? '专有名词 / 设定词条 *'
                       : '专有名词 / 典章名物 *'
-                    : isFiction
-                      ? '角色名称 *'
-                      : '人名 / 职官 *'}
+                    : isPeriod
+                      ? isFiction
+                        ? '时段 / 纪年 / 篇章名称 *'
+                        : '时段 / 年号 / 纪年名称 *'
+                      : isFiction
+                        ? '角色名称 *'
+                        : '人名 / 职官 *'}
               </label>
               <button
                 type="button"
@@ -646,9 +1323,13 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                     ? isFiction
                       ? '如：米里斯教团、无咏唱魔术、魔石'
                       : '如：九品中正制、郡县制、太史公'
-                    : isFiction
-                      ? '如：鲁迪乌斯、保罗'
-                      : '如：魏斯、司马光'
+                    : isPeriod
+                      ? isFiction
+                        ? '如：甲龙历407年、转移事件前、学院篇'
+                        : '如：贞观之治、春秋末年、永和九年'
+                      : isFiction
+                        ? '如：鲁迪乌斯、保罗'
+                        : '如：魏斯、司马光'
               }
               className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
             />
@@ -672,7 +1353,7 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
           </div>
 
           {/* Core 2-Column Attribute Fields */}
-          {isPlace || isTerm ? (
+          {isPlace || isTerm || isPeriod ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="min-w-0">
                 <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
@@ -680,9 +1361,13 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                     ? isFiction
                       ? '所属界域（选填）'
                       : '古今地望（选填）'
-                    : isFiction
-                      ? '词条类别（选填）'
-                      : '名物类别（选填）'}
+                    : isPeriod
+                      ? isFiction
+                        ? '起止跨度 / 卷数（选填）'
+                        : '起止年份 / 跨度（选填）'
+                      : isFiction
+                        ? '词条类别（选填）'
+                        : '名物类别（选填）'}
                 </label>
                 <input
                   type="text"
@@ -694,9 +1379,13 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                       ? isFiction
                         ? '如：菲托亚领'
                         : '如：今山西太原'
-                      : isFiction
-                        ? '如：魔术体系 / 组织势力 / 神器'
-                        : '如：官职制度 / 礼制器物 / 事件'
+                      : isPeriod
+                        ? isFiction
+                          ? '如：甲龙历407-410 / 第1-3卷'
+                          : '如：627-649 / 前453-前403'
+                        : isFiction
+                          ? '如：魔术体系 / 组织势力 / 神器'
+                          : '如：官职制度 / 礼制器物 / 事件'
                   }
                   className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                 />
@@ -708,9 +1397,13 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                     ? isFiction
                       ? '场景 / 势力（选填）'
                       : '地理定位（选填）'
-                    : isFiction
-                      ? '所属体系 / 势力（选填）'
-                      : '所属朝代 / 领域（选填）'}
+                    : isPeriod
+                      ? isFiction
+                        ? '所属纪元 / 阶段（选填）'
+                        : '所属朝代 / 阶段（选填）'
+                      : isFiction
+                        ? '所属体系 / 势力（选填）'
+                        : '所属朝代 / 领域（选填）'}
                 </label>
                 <input
                   type="text"
@@ -722,9 +1415,13 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                       ? isFiction
                         ? '如：边境村落'
                         : '如：战国赵地重镇'
-                      : isFiction
-                        ? '如：米里斯教团 · 核心教义'
-                        : '如：秦汉中央官制'
+                      : isPeriod
+                        ? isFiction
+                          ? '如：少年成长篇 · 转移前'
+                          : '如：唐初 · 太宗朝'
+                        : isFiction
+                          ? '如：米里斯教团 · 核心教义'
+                          : '如：秦汉中央官制'
                   }
                   className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                 />
@@ -863,7 +1560,7 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
           )}
 
           {/* Person Structured Tables: Experiences & Relations */}
-          {!isPlace && !isTerm && (
+          {!isPlace && !isTerm && !isPeriod && (
             <div className="space-y-2.5">
               {/* 1. 人物经历表 */}
               {!showExperiences ? (
@@ -924,60 +1621,19 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                         <span className="col-span-5">经历 / 事迹</span>
                         <span className="col-span-1" />
                       </div>
-                      {draft.experiences.map((row, idx) => (
-                        <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                          <input
-                            type="text"
-                            maxLength={40}
-                            value={row.time}
-                            onChange={(e) => {
-                              const next = [...draft.experiences];
-                              next[idx] = { ...row, time: e.target.value };
-                              onChange({ ...draft, experiences: next });
-                            }}
-                            placeholder={isFiction ? '如：甲龙历407年 / 第3话' : '如：前403年 / 贞观初'}
-                            className="col-span-5 sm:col-span-3 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                      <div className="max-h-[300px] overflow-y-auto space-y-1.5 pr-1">
+                        {draft.experiences.map((row, idx) => (
+                          <ExperienceRow
+                            key={idx}
+                            index={idx}
+                            row={row}
+                            periodOptions={availablePeriods}
+                            placeOptions={availablePlaces}
+                            onPatch={handlePatchExperience}
+                            onRemove={handleRemoveExperience}
                           />
-                          <input
-                            type="text"
-                            maxLength={60}
-                            list="suxin-entity-place-options"
-                            value={row.place || ''}
-                            onChange={(e) => {
-                              const next = [...draft.experiences];
-                              next[idx] = { ...row, place: e.target.value };
-                              onChange({ ...draft, experiences: next });
-                            }}
-                            placeholder={isFiction ? '发生地点' : '地点'}
-                            className="col-span-6 sm:col-span-3 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-                          />
-                          <button
-                            type="button"
-                            title="删除该条经历"
-                            onClick={() =>
-                              onChange({
-                                ...draft,
-                                experiences: draft.experiences.filter((_, i) => i !== idx),
-                              })
-                            }
-                            className="col-span-1 sm:order-last h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="text"
-                            maxLength={240}
-                            value={row.event}
-                            onChange={(e) => {
-                              const next = [...draft.experiences];
-                              next[idx] = { ...row, event: e.target.value };
-                              onChange({ ...draft, experiences: next });
-                            }}
-                            placeholder="事件、任职或转折…"
-                            className="col-span-12 sm:col-span-5 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-                          />
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1042,61 +1698,19 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                         <span className="col-span-4">说明（选填）</span>
                         <span className="col-span-1" />
                       </div>
-                      {draft.relations.map((row, idx) => (
-                        <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                          <input
-                            type="text"
-                            maxLength={60}
-                            list="suxin-entity-person-options"
-                            value={row.target}
-                            onChange={(e) => {
-                              const next = [...draft.relations];
-                              next[idx] = { ...row, target: e.target.value };
-                              onChange({ ...draft, relations: next });
-                            }}
-                            placeholder="输入或选择人物"
-                            className="col-span-6 sm:col-span-4 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                      <div className="max-h-[300px] overflow-y-auto space-y-1.5 pr-1">
+                        {draft.relations.map((row, idx) => (
+                          <RelationRow
+                            key={idx}
+                            index={idx}
+                            row={row}
+                            personOptions={availablePersons}
+                            relationTypeOptions={availableRelationTypes}
+                            onPatch={handlePatchRelation}
+                            onRemove={handleRemoveRelation}
                           />
-                          <input
-                            type="text"
-                            maxLength={40}
-                            list="suxin-relation-presets"
-                            value={row.type}
-                            onChange={(e) => {
-                              const next = [...draft.relations];
-                              next[idx] = { ...row, type: e.target.value };
-                              onChange({ ...draft, relations: next });
-                            }}
-                            placeholder="如：师徒 / 君臣"
-                            className="col-span-5 sm:col-span-3 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-                          />
-                          <button
-                            type="button"
-                            title="删除该条关系"
-                            onClick={() =>
-                              onChange({
-                                ...draft,
-                                relations: draft.relations.filter((_, i) => i !== idx),
-                              })
-                            }
-                            className="col-span-1 sm:order-last h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="text"
-                            maxLength={160}
-                            value={row.note || ''}
-                            onChange={(e) => {
-                              const next = [...draft.relations];
-                              next[idx] = { ...row, note: e.target.value };
-                              onChange({ ...draft, relations: next });
-                            }}
-                            placeholder="关系备注或阶段变化…"
-                            className="col-span-12 sm:col-span-4 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-                          />
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1169,59 +1783,19 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                         <span className="col-span-5">变迁说明</span>
                         <span className="col-span-1" />
                       </div>
-                      {draft.placeChanges.map((row, idx) => (
-                        <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                          <input
-                            type="text"
-                            maxLength={40}
-                            value={row.time}
-                            onChange={(e) => {
-                              const next = [...draft.placeChanges];
-                              next[idx] = { ...row, time: e.target.value };
-                              onChange({ ...draft, placeChanges: next });
-                            }}
-                            placeholder={isFiction ? '如：转移事件后' : '如：秦代 / 唐初'}
-                            className="col-span-5 sm:col-span-3 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
+                      <div className="max-h-[300px] overflow-y-auto space-y-1.5 pr-1">
+                        {draft.placeChanges.map((row, idx) => (
+                          <PlaceChangeRow
+                            key={idx}
+                            index={idx}
+                            row={row}
+                            periodOptions={availablePeriods}
+                            placeOptions={availablePlaces}
+                            onPatch={handlePatchPlaceChange}
+                            onRemove={handleRemovePlaceChange}
                           />
-                          <input
-                            type="text"
-                            maxLength={60}
-                            value={row.nameOrStatus || ''}
-                            onChange={(e) => {
-                              const next = [...draft.placeChanges];
-                              next[idx] = { ...row, nameOrStatus: e.target.value };
-                              onChange({ ...draft, placeChanges: next });
-                            }}
-                            placeholder={isFiction ? '如：废墟 / 改属' : '如：太原郡 / 晋阳县'}
-                            className="col-span-6 sm:col-span-3 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
-                          />
-                          <button
-                            type="button"
-                            title="删除该条变迁"
-                            onClick={() =>
-                              onChange({
-                                ...draft,
-                                placeChanges: draft.placeChanges.filter((_, i) => i !== idx),
-                              })
-                            }
-                            className="col-span-1 sm:order-last h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="text"
-                            maxLength={240}
-                            value={row.event}
-                            onChange={(e) => {
-                              const next = [...draft.placeChanges];
-                              next[idx] = { ...row, event: e.target.value };
-                              onChange({ ...draft, placeChanges: next });
-                            }}
-                            placeholder="易名、归属更迭或重大事件…"
-                            className="col-span-12 sm:col-span-5 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
-                          />
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1291,87 +1865,25 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                         <span className="col-span-4">备注（选填）</span>
                         <span className="col-span-1" />
                       </div>
-                      {draft.placeAffiliations.map((row, idx) => (
-                        <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                          <input
-                            type="text"
-                            maxLength={60}
-                            list="suxin-entity-place-options"
-                            value={row.parent}
-                            onChange={(e) => {
-                              const next = [...draft.placeAffiliations];
-                              next[idx] = { ...row, parent: e.target.value };
-                              onChange({ ...draft, placeAffiliations: next });
-                            }}
-                            placeholder={isFiction ? '如：菲托亚领 / 阿斯拉王国' : '如：晋国 / 河东道'}
-                            className="col-span-6 sm:col-span-4 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
+                      <div className="max-h-[300px] overflow-y-auto space-y-1.5 pr-1">
+                        {draft.placeAffiliations.map((row, idx) => (
+                          <PlaceAffiliationRow
+                            key={idx}
+                            index={idx}
+                            row={row}
+                            isFiction={isFiction}
+                            placeOptions={availablePlaces}
+                            onPatch={handlePatchPlaceAffiliation}
+                            onRemove={handleRemovePlaceAffiliation}
                           />
-                          <input
-                            type="text"
-                            maxLength={40}
-                            value={row.period || ''}
-                            onChange={(e) => {
-                              const next = [...draft.placeAffiliations];
-                              next[idx] = { ...row, period: e.target.value };
-                              onChange({ ...draft, placeAffiliations: next });
-                            }}
-                            placeholder={isFiction ? '如：第一卷' : '如：春秋时期'}
-                            className="col-span-5 sm:col-span-3 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
-                          />
-                          <button
-                            type="button"
-                            title="删除该条隶属"
-                            onClick={() =>
-                              onChange({
-                                ...draft,
-                                placeAffiliations: draft.placeAffiliations.filter((_, i) => i !== idx),
-                              })
-                            }
-                            className="col-span-1 sm:order-last h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="text"
-                            maxLength={160}
-                            value={row.note || ''}
-                            onChange={(e) => {
-                              const next = [...draft.placeAffiliations];
-                              next[idx] = { ...row, note: e.target.value };
-                              onChange({ ...draft, placeAffiliations: next });
-                            }}
-                            placeholder="辖治或从属说明…"
-                            className="col-span-12 sm:col-span-4 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/30"
-                          />
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
               )}
             </div>
           )}
-
-          {/* Shared Datalists for Quick Autocomplete */}
-          <datalist id="suxin-entity-person-options">
-            {personSuggestions
-              .filter((n) => n && n !== draft.name.trim())
-              .map((n) => (
-                <option key={n} value={n} />
-              ))}
-          </datalist>
-          <datalist id="suxin-entity-place-options">
-            {placeSuggestions
-              .filter((n) => n && n !== draft.name.trim())
-              .map((n) => (
-                <option key={n} value={n} />
-              ))}
-          </datalist>
-          <datalist id="suxin-relation-presets">
-            {PERSON_RELATION_PRESETS.map((p) => (
-              <option key={p} value={p} />
-            ))}
-          </datalist>
 
           <div>
             <div className="flex items-center justify-between gap-2 mb-1">
@@ -1430,9 +1942,13 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                       ? isFiction
                         ? '记下设定释义、运作规则或相关剧情…（支持 **加粗**、- 列表、> 引用等 Markdown）'
                         : '写下术语释义、渊源流变或典籍语境…（支持 **加粗**、- 列表、> 引用等 Markdown）'
-                      : isFiction
-                        ? '记下角色性格、人际关系或关键剧情…（支持 **加粗**、- 列表、> 引用等 Markdown）'
-                        : '写下人物生平背景或读史考辨…（支持 **加粗**、- 列表、> 引用等 Markdown）'
+                      : isPeriod
+                        ? isFiction
+                          ? '记下该时段背景格局、关键事件或人物走向…（支持 **加粗**、- 列表、> 引用等 Markdown）'
+                          : '写下此时段的时代背景、重大事件或年表脉络…（支持 **加粗**、- 列表、> 引用等 Markdown）'
+                        : isFiction
+                          ? '记下角色性格、人际关系或关键剧情…（支持 **加粗**、- 列表、> 引用等 Markdown）'
+                          : '写下人物生平背景或读史考辨…（支持 **加粗**、- 列表、> 引用等 Markdown）'
                 }
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 leading-relaxed"
               />
@@ -1456,7 +1972,9 @@ export const EntityComposerModal: React.FC<EntityComposerModalProps> = ({
                 ? 'bg-orange-600 hover:bg-orange-700'
                 : isTerm
                   ? 'bg-teal-600 hover:bg-teal-700'
-                  : 'bg-indigo-600 hover:bg-indigo-700'
+                  : isPeriod
+                    ? 'bg-sky-600 hover:bg-sky-700'
+                    : 'bg-indigo-600 hover:bg-indigo-700'
             }`}
           >
             {saving ? '保存中…' : draft.mode === 'edit' ? '保存修改' : '保存卡片'}

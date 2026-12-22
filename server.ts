@@ -243,6 +243,7 @@ app.post('/api/ai/entity-fill', async (req, res) => {
 
     const isPlace = category === 'place';
     const isTerm = category === 'term';
+    const isPeriod = category === 'period';
     const isFiction = domainMode === 'fiction';
 
     let taskPrompt = '';
@@ -269,6 +270,18 @@ app.post('/api/ai/entity-fill', async (req, res) => {
 1. subLabel：4-12字以内的类别或时期简称（如“官职制度”“礼制器物”“学派术语”“历史事件”）；
 2. role：15字以内的所属领域、朝代或体系定位（如“西周宗法制度”“秦汉中央官职”）；
 3. bio：70-150字左右的释义、渊源流变及在典籍语境中的含义说明；
+其余人物生卒与字号字段全部留空字符串 ""。`;
+    } else if (isPeriod && isFiction) {
+      taskPrompt = `请结合小说/文学作品《${bookTitle || '作品'}》（${chapterTitle || '当前章节'}）及上下文语境，简明整理时段/篇章「${name.trim()}」：
+1. subLabel：起止纪年、跨度或卷数范围（如“甲龙历407-410”“第1-3卷”）；
+2. role：15字以内的阶段定位或所属纪元（如“少年成长篇”“转移事件后”）；
+3. bio：70-150字左右的该时段背景格局、关键事件与人物走向说明；
+其余人物生卒与字号字段全部留空字符串 ""。`;
+    } else if (isPeriod) {
+      taskPrompt = `请结合典籍《${bookTitle || '典籍'}》（${chapterTitle || '当前篇目'}）及上下文语境，简明考证时段/纪年「${name.trim()}」：
+1. subLabel：起止年份或时间跨度（如“627-649”“前453-前403”）；
+2. role：15字以内的所属朝代或历史阶段定位（如“唐初·太宗朝”“战国早期”）；
+3. bio：70-150字左右的时代特征、重大事件及典籍相关脉络说明；
 其余人物生卒与字号字段全部留空字符串 ""。`;
     } else if (isFiction) {
       taskPrompt = `请结合小说/文学作品《${bookTitle || '作品'}》（${chapterTitle || '当前章节'}）及上下文语境，简明整理角色「${name.trim()}」：
