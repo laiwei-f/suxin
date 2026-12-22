@@ -61,6 +61,16 @@ import {
   normalizeCalendar,
   normalizeDomainMode,
 } from '../lib/entityUtils';
+import {
+  BookFingerprintEntry,
+  buildRecordCountsByBookId,
+  computeBookFingerprint,
+  FingerprintBookInput,
+  formatRecordCountsSummary,
+  ReimportMatchResult,
+  resolveReimportMatch,
+  upsertFingerprintEntry,
+} from '../lib/bookIdentity';
 
 const LS_KEYS = {
   annotations: 'suxin_annotations_v1',
@@ -69,6 +79,7 @@ const LS_KEYS = {
   translations: 'suxin_translations_v1',
   aiHistory: 'suxin_ai_history_v1',
   prefs: 'suxin_prefs_v1',
+  bookFingerprints: 'suxin_book_fingerprints_v1',
 };
 
 const DEFAULT_PREFS: ReaderPreferences = {
@@ -126,6 +137,9 @@ export function useReaderStore() {
     readLocal<UserParagraphTranslation[]>(LS_KEYS.translations, [])
   );
   const [customBooks, setCustomBooks] = useState<BookData[]>([]);
+  const [bookFingerprints, setBookFingerprints] = useState<BookFingerprintEntry[]>(() =>
+    readLocal<BookFingerprintEntry[]>(LS_KEYS.bookFingerprints, [])
+  );
   const [aiHistory, setAiHistory] = useState<AiHistoryEntry[]>(() =>
     readLocal<AiHistoryEntry[]>(LS_KEYS.aiHistory, [])
   );
@@ -216,6 +230,49 @@ export function useReaderStore() {
     }
   }, [aiHistory, desktopReady, user]);
 
+  // Persist book fingerprint registry (used to re-link notes when deleting & re-importing books)
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_KEYS.bookFingerprints, JSON.stringify(bookFingerprints));
+    } catch {
+      // ignore
+    }
+    if (isTauriRuntime() && desktopReady) {
+      void writeDesktopJson('book_fingerprints.json', bookFingerprints);
+    }
+  }, [bookFingerprints, desktopReady]);
+
+  // Backfill fingerprints for existing custom books (including legacy random-ID imports)
+  useEffect(() => {
+    if (customBooks.length === 0) return;
+    setBookFingerprints((prev) => {
+      let next = prev;
+      let changed = false;
+      for (const b of customBooks) {
+        const { fingerprint, titleKey } = computeBookFingerprint(b);
+        const existing = next.find((item) => item.bookId === b.id);
+        if (
+          !existing ||
+          existing.fingerprint !== fingerprint ||
+          existing.titleKey !== titleKey ||
+          existing.chapterCount !== b.chapters.length
+        ) {
+          next = upsertFingerprintEntry(next, {
+            bookId: b.id,
+            fingerprint,
+            titleKey,
+            title: b.title,
+            author: b.authorLine.split('·')[0]?.trim() || '',
+            chapterCount: b.chapters.length,
+            updatedAt: existing?.updatedAt || Date.now(),
+          });
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [customBooks]);
+
   // Boot connection test + auth subscription
   useEffect(() => {
     testFirestoreConnection();
@@ -238,13 +295,14 @@ export function useReaderStore() {
             const dir = await getDesktopDataDir();
             setDesktopDataDir(dir);
 
-            const [diskAnn, diskBm, diskEnt, diskTr, diskAi, diskPrefs] = await Promise.all([
+            const [diskAnn, diskBm, diskEnt, diskTr, diskAi, diskPrefs, diskFp] = await Promise.all([
               readDesktopJsonOptional<AnnotationItem[]>('annotations.json'),
               readDesktopJsonOptional<BookmarkItem[]>('bookmarks.json'),
               readDesktopJsonOptional<UserEntityMark[]>('entity_marks.json'),
               readDesktopJsonOptional<UserParagraphTranslation[]>('paragraph_translations.json'),
               readDesktopJsonOptional<AiHistoryEntry[]>('ai_history.json'),
               readDesktopJsonOptional<ReaderPreferences>('prefs.json'),
+              readDesktopJsonOptional<BookFingerprintEntry[]>('book_fingerprints.json'),
             ]);
 
             if (Array.isArray(diskAnn)) {
@@ -299,6 +357,14 @@ export function useReaderStore() {
               };
               setPrefs(initPrefs);
               await writeDesktopJson('prefs.json', initPrefs);
+            }
+
+            if (Array.isArray(diskFp)) {
+              setBookFingerprints(diskFp);
+            } else {
+              const initFp = readLocal<BookFingerprintEntry[]>(LS_KEYS.bookFingerprints, []);
+              setBookFingerprints(initFp);
+              await writeDesktopJson('book_fingerprints.json', initFp);
             }
 
             let books = await loadDesktopBooks();
@@ -1195,7 +1261,24 @@ export function useReaderStore() {
         }[];
       }[];
     }): Promise<{ bookId: string; chapterId: string }> => {
-      const bookId = toSlugId('book');
+      const countsByBookId = buildRecordCountsByBookId({
+        annotations,
+        bookmarks,
+        entityMarks,
+        paragraphTranslations,
+        aiHistory,
+      });
+      const activeBookIds = new Set<string>([
+        ...BUILTIN_BOOKS.map((b) => b.id),
+        ...customBooks.map((b) => b.id),
+      ]);
+      const match = resolveReimportMatch(
+        { title: input.title, author: input.author, chapters: input.chapters },
+        bookFingerprints,
+        activeBookIds,
+        countsByBookId
+      );
+      const bookId = match.resolvedBookId;
       const tones: BookData['coverTone'][] = ['teal', 'plum', 'cobalt', 'sage', 'amber'];
       const coverTone = tones[customBooks.length % tones.length];
 
@@ -1290,8 +1373,37 @@ export function useReaderStore() {
         await saveLocalCustomBook(newBook, input.assetBlobs);
       }
 
+      // Save fingerprint mapping so future delete/re-import always remembers this bookId
+      setBookFingerprints((prev) =>
+        upsertFingerprintEntry(prev, {
+          bookId,
+          fingerprint: match.fingerprint,
+          titleKey: match.titleKey,
+          title: newBook.title,
+          author: input.author.slice(0, 100) || '',
+          chapterCount: formattedChapters.length,
+          updatedAt: Date.now(),
+        })
+      );
+
+      const notifyRecoveredIfAny = (extraNotice?: string) => {
+        if (match.matchedBy !== 'new' && match.counts.total > 0) {
+          const summary = formatRecordCountsSummary(match.counts);
+          setSyncNotice(
+            extraNotice
+              ? `已自动关联《${newBook.title}》历史记录（${summary}）· ${extraNotice}`
+              : `已自动关联《${newBook.title}》历史记录：${summary}`
+          );
+          window.setTimeout(() => setSyncNotice(null), 6000);
+        } else if (extraNotice) {
+          setSyncNotice(extraNotice);
+          window.setTimeout(() => setSyncNotice(null), 5000);
+        }
+      };
+
       if (!user?.uid) {
         setCustomBooks((prev) => [newBook, ...prev]);
+        notifyRecoveredIfAny();
         return { bookId, chapterId: firstChapterId };
       }
 
@@ -1349,29 +1461,98 @@ export function useReaderStore() {
           await batch.commit();
         }
 
-        if (formattedChapters.length > 200) {
-          setSyncNotice(
-            `已完整导入全书 ${formattedChapters.length} 节至本地书库（云端同步前 200 节）`
-          );
-          window.setTimeout(() => setSyncNotice(null), 5000);
-        }
+        notifyRecoveredIfAny(
+          formattedChapters.length > 200
+            ? `已完整导入全书 ${formattedChapters.length} 节至本地书库（云端同步前 200 节）`
+            : undefined
+        );
         setCustomBooks((prev) => [newBook, ...prev]);
         return { bookId, chapterId: firstChapterId };
       } catch (err) {
         // Local IndexedDB copy is already safely stored; keep book usable locally even if cloud write fails
         console.warn('Cloud sync partial/failed for custom book:', bookPath, err);
-        setSyncNotice('全书已完整保存至本地书库，云端同步未全部完成');
-        window.setTimeout(() => setSyncNotice(null), 5000);
+        notifyRecoveredIfAny('全书已完整保存至本地书库，云端同步未全部完成');
         setCustomBooks((prev) => [newBook, ...prev]);
         return { bookId, chapterId: firstChapterId };
       }
     },
-    [customBooks.length, user]
+    [
+      aiHistory,
+      annotations,
+      bookFingerprints,
+      bookmarks,
+      customBooks,
+      entityMarks,
+      paragraphTranslations,
+      user,
+    ]
+  );
+
+  const findRecoverableBookData = useCallback(
+    (input: FingerprintBookInput): ReimportMatchResult | null => {
+      const countsByBookId = buildRecordCountsByBookId({
+        annotations,
+        bookmarks,
+        entityMarks,
+        paragraphTranslations,
+        aiHistory,
+      });
+      const activeBookIds = new Set<string>([
+        ...BUILTIN_BOOKS.map((b) => b.id),
+        ...customBooks.map((b) => b.id),
+      ]);
+      const match = resolveReimportMatch(
+        input,
+        bookFingerprints,
+        activeBookIds,
+        countsByBookId
+      );
+      return match.matchedBy !== 'new' && match.counts.total > 0 ? match : null;
+    },
+    [aiHistory, annotations, bookFingerprints, bookmarks, customBooks, entityMarks, paragraphTranslations]
   );
 
   const deleteCustomBook = useCallback(
     async (bookId: string) => {
       const target = customBooks.find((b) => b.id === bookId);
+      if (target) {
+        const { fingerprint, titleKey } = computeBookFingerprint(target);
+        const entry: BookFingerprintEntry = {
+          bookId: target.id,
+          fingerprint,
+          titleKey,
+          title: target.title,
+          author: target.authorLine.split('·')[0]?.trim() || '',
+          chapterCount: target.chapters.length,
+          updatedAt: Date.now(),
+        };
+        setBookFingerprints((prev) => {
+          const next = upsertFingerprintEntry(prev, entry);
+          try {
+            localStorage.setItem(LS_KEYS.bookFingerprints, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          if (isTauriRuntime()) {
+            void writeDesktopJson('book_fingerprints.json', next);
+          }
+          return next;
+        });
+
+        const counts = buildRecordCountsByBookId({
+          annotations,
+          bookmarks,
+          entityMarks,
+          paragraphTranslations,
+          aiHistory,
+        })[bookId];
+        if (counts && counts.total > 0) {
+          setSyncNotice(
+            `已移出《${target.title}》（已保留 ${formatRecordCountsSummary(counts)}，重新导入本书即可自动关联）`
+          );
+          window.setTimeout(() => setSyncNotice(null), 6000);
+        }
+      }
       setCustomBooks((prev) => prev.filter((b) => b.id !== bookId));
       if (isTauriRuntime()) {
         await deleteDesktopBook(bookId);
@@ -1392,7 +1573,7 @@ export function useReaderStore() {
         handleFirestoreError(err, OperationType.DELETE, `customBooks/${bookId}`);
       }
     },
-    [customBooks, user]
+    [aiHistory, annotations, bookmarks, customBooks, entityMarks, paragraphTranslations, user]
   );
 
   const saveAiHistory = useCallback(
@@ -1466,6 +1647,7 @@ export function useReaderStore() {
         // Ensure all portable JSON files in data/ are up to date before clearing WebView2 caches
         await Promise.all([
           writeDesktopJson('prefs.json', prefs),
+          writeDesktopJson('book_fingerprints.json', bookFingerprints),
           !user ? writeDesktopJson('annotations.json', annotations) : Promise.resolve(),
           !user ? writeDesktopJson('bookmarks.json', bookmarks) : Promise.resolve(),
           !user ? writeDesktopJson('entity_marks.json', entityMarks) : Promise.resolve(),
@@ -1513,7 +1695,7 @@ export function useReaderStore() {
       setSyncNotice('缓存清理已完成');
       window.setTimeout(() => setSyncNotice(null), 3000);
     }
-  }, [aiHistory, annotations, bookmarks, entityMarks, paragraphTranslations, prefs, user]);
+  }, [aiHistory, annotations, bookFingerprints, bookmarks, entityMarks, paragraphTranslations, prefs, user]);
 
   const allBooks: BookData[] = [...BUILTIN_BOOKS, ...customBooks];
 
@@ -1548,6 +1730,7 @@ export function useReaderStore() {
     deleteParagraphTranslation,
     addCustomBook,
     deleteCustomBook,
+    findRecoverableBookData,
     saveAiHistory,
   };
 }

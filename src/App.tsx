@@ -599,6 +599,7 @@ function ReaderWorkspace() {
               onOpenMindMapForBook={handleOpenMindMapForBook}
               onAddCustomBook={store.addCustomBook}
               onDeleteCustomBook={store.deleteCustomBook}
+              onFindRecoverableBookData={store.findRecoverableBookData}
               desktopDataDir={store.desktopDataDir}
               onClearCache={store.clearReaderCache}
             />

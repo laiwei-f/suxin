@@ -20,6 +20,11 @@ import {
 } from '../lib/bookParser';
 import { postAiJson } from '../lib/apiClient';
 import {
+  FingerprintBookInput,
+  formatRecordCountsSummary,
+  ReimportMatchResult,
+} from '../lib/bookIdentity';
+import {
   AnnotationItem,
   BookData,
   BookFormat,
@@ -56,6 +61,7 @@ interface BookshelfViewProps {
     }[];
   }) => Promise<{ bookId: string; chapterId: string }>;
   onDeleteCustomBook: (bookId: string) => Promise<void>;
+  onFindRecoverableBookData?: (input: FingerprintBookInput) => ReimportMatchResult | null;
   desktopDataDir?: string | null;
   onClearCache?: () => Promise<void>;
 }
@@ -105,6 +111,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onOpenMindMapForBook,
   onAddCustomBook,
   onDeleteCustomBook,
+  onFindRecoverableBookData,
   desktopDataDir,
   onClearCache,
 }) => {
@@ -170,6 +177,15 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       );
     });
   }, [books, filter, search]);
+
+  const recoverableMatch = useMemo(() => {
+    if (!parsedPreview || !onFindRecoverableBookData) return null;
+    return onFindRecoverableBookData({
+      title: parsedPreview.title,
+      author: parsedPreview.author,
+      chapters: parsedPreview.chapters,
+    });
+  }, [onFindRecoverableBookData, parsedPreview]);
 
   const revokePreviewAssets = (preview: ParsedBookResult | null) => {
     if (!preview) return;
@@ -568,7 +584,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onDeleteCustomBook(book.id)}
-                      title="移出书架"
+                      title="移出书架（批注记录会保留，重新导入本书可自动关联）"
                       className="h-8 w-8 rounded-xl border border-slate-200/80 dark:border-slate-700 text-slate-400 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -784,6 +800,14 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                           </div>
                         )}
                       </div>
+
+                      {recoverableMatch && (
+                        <div className="rounded-xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/70 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
+                          {recoverableMatch.matchedBy === 'title'
+                            ? `检测到同名书籍的历史记录：${formatRecordCountsSummary(recoverableMatch.counts)}，上架后将自动关联恢复。`
+                            : `检测到本书历史记录：${formatRecordCountsSummary(recoverableMatch.counts)}，上架后将自动关联恢复。`}
+                        </div>
+                      )}
 
                       <button
                         type="button"

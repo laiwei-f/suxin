@@ -261,7 +261,7 @@ function isMeaningfulTranslation(t?: string): boolean {
 }
 
 const INBODY_CHAPTER_HEADING_RE =
-  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回卷节篇幕集部](?:[\s　:：、.\-—].*)?|卷\s*[零一二三四五六七八九十百千万0-9]+(?:[\s　:：、.\-—].*)?|(?:序章|序言|引言|引子|楔子|终章|尾声|番外)(?:[\s　:：、.\-—].*)?|(?:Chapter|Part|Book|Section)\s+[0-9IVXLC]+.*|#{1,3}\s+.+)$/i;
+  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回卷节篇话幕集部](?:[\s　:：、.\-—].*)?|卷\s*[零一二三四五六七八九十百千万0-9]+(?:[\s　:：、.\-—].*)?|(?:序章|序言|引言|引子|楔子|间章|幕间|终章|尾声|番外|外传|后记|附录)(?:[\s　:：、.\-—].*)?|(?:Chapter|Part|Book|Volume|Section|Prologue|Epilogue|Interlude|Appendix|Afterword)\b.*|#{1,3}\s+.+)$/i;
 
 const CONTENTS_PAGE_TITLE_RE =
   /^(?:contents|table\s+of\s+contents|目\s*录|总\s*目|篇\s*目)$/i;
@@ -359,7 +359,11 @@ function isChapterHeadingParagraph(
   if (p.isHeading) return true;
   const t = (p.originalText || '').trim();
   if (!t || t.length > 60 || /[。]/.test(t)) return false;
-  if (paraIdx <= 4 && chapter.chapterTitle && t === chapter.chapterTitle.trim()) {
+  const baseChapterTitle = (chapter.chapterTitle || '')
+    .trim()
+    .replace(/\s*[（(]\d+\/\d+[）)]\s*$/, '')
+    .trim();
+  if (paraIdx <= 4 && baseChapterTitle && t === baseChapterTitle) {
     return true;
   }
   if (paraIdx <= 4 && INBODY_CHAPTER_HEADING_RE.test(t)) {
