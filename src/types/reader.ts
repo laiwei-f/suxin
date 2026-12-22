@@ -5,7 +5,7 @@ export type ActiveTab = 'reader' | 'bookshelf' | 'mindmap' | 'entities' | 'chron
 export type AiMode = 'assistant' | 'council';
 export type BookFormat = 'classic' | 'epub' | 'txt' | 'md' | 'custom';
 
-export type EntityCategory = 'person' | 'place';
+export type EntityCategory = 'person' | 'place' | 'term';
 export type EntityDomainMode = 'classic' | 'fiction';
 export type EntityCalendar = '' | '公历' | '农历' | '年号纪年' | '干支纪年' | '其他';
 
@@ -16,6 +16,30 @@ export interface EntityInfo {
   role: string;
   bio: string;
   category?: EntityCategory;
+}
+
+export interface EntityExperienceItem {
+  time: string;
+  place?: string;
+  event: string;
+}
+
+export interface EntityRelationItem {
+  target: string;
+  type: string;
+  note?: string;
+}
+
+export interface EntityPlaceChangeItem {
+  time: string;
+  nameOrStatus?: string;
+  event: string;
+}
+
+export interface EntityPlaceAffiliationItem {
+  parent: string;
+  period?: string;
+  note?: string;
 }
 
 export interface UserEntityMark {
@@ -42,6 +66,10 @@ export interface UserEntityMark {
   deathDay?: string;
   courtesyName?: string;
   applyToBook?: boolean;
+  experiences?: EntityExperienceItem[];
+  relations?: EntityRelationItem[];
+  placeChanges?: EntityPlaceChangeItem[];
+  placeAffiliations?: EntityPlaceAffiliationItem[];
   createdAtMs: number;
   updatedAtMs: number;
 }

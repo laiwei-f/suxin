@@ -9,6 +9,7 @@ import {
   MapPin,
   RotateCcw,
   Search,
+  Tag,
   Trash2,
   User,
 } from 'lucide-react';
@@ -29,6 +30,10 @@ import {
   EntityCalendar,
   EntityCategory,
   EntityDomainMode,
+  EntityExperienceItem,
+  EntityPlaceAffiliationItem,
+  EntityPlaceChangeItem,
+  EntityRelationItem,
   UserEntityMark,
 } from '../types/reader';
 import {
@@ -76,6 +81,10 @@ interface UnifiedEntityRecord {
   paragraphId: string;
   paraIndexLabel: string;
   updatedAtMs: number;
+  experiences: EntityExperienceItem[];
+  relations: EntityRelationItem[];
+  placeChanges: EntityPlaceChangeItem[];
+  placeAffiliations: EntityPlaceAffiliationItem[];
   rawMark?: UserEntityMark;
 }
 
@@ -103,6 +112,10 @@ interface EntitiesHubViewProps {
       deathDay?: string;
       courtesyName?: string;
       applyToBook?: boolean;
+      experiences?: EntityExperienceItem[];
+      relations?: EntityRelationItem[];
+      placeChanges?: EntityPlaceChangeItem[];
+      placeAffiliations?: EntityPlaceAffiliationItem[];
     }
   ) => Promise<void>;
   onDeleteEntityMark: (id: string) => Promise<void>;
@@ -201,6 +214,10 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
         paragraphId: mark.paragraphId,
         paraIndexLabel: para?.indexLabel || '',
         updatedAtMs: mark.updatedAtMs || mark.createdAtMs || 0,
+        experiences: mark.experiences || [],
+        relations: mark.relations || [],
+        placeChanges: mark.placeChanges || [],
+        placeAffiliations: mark.placeAffiliations || [],
         rawMark: mark,
       });
     }
@@ -262,6 +279,10 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
           paragraphId: loc?.paragraphId || '',
           paraIndexLabel: loc?.indexLabel || '',
           updatedAtMs: 0,
+          experiences: [],
+          relations: [],
+          placeChanges: [],
+          placeAffiliations: [],
         });
       }
     });
@@ -324,6 +345,10 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
           item.deathEra,
           item.bookTitle,
           item.chapterTitle,
+          ...item.experiences.flatMap((x) => [x.time, x.place || '', x.event]),
+          ...item.relations.flatMap((r) => [r.target, r.type, r.note || '']),
+          ...item.placeChanges.flatMap((c) => [c.time, c.nameOrStatus || '', c.event]),
+          ...item.placeAffiliations.flatMap((a) => [a.parent, a.period || '', a.note || '']),
         ]
           .join(' ')
           .toLowerCase();
@@ -389,13 +414,15 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
   const countsSummary = useMemo(() => {
     let people = 0;
     let places = 0;
+    let terms = 0;
     let userCount = 0;
     for (const r of allRecords) {
       if (r.category === 'place') places++;
+      else if (r.category === 'term') terms++;
       else people++;
       if (r.source === 'user') userCount++;
     }
-    return { total: allRecords.length, people, places, userCount };
+    return { total: allRecords.length, people, places, terms, userCount };
   }, [allRecords]);
 
   const hasActiveFilters =
@@ -429,9 +456,9 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
   };
 
   const handleExportMarkdown = () => {
-    const lines = ['# 素心读鉴 · 人物与地点词条辑录', ''];
+    const lines = ['# 素心读鉴 · 人物、地点与专有名词辑录', ''];
     for (const item of filteredAndSorted) {
-      const tag = item.category === 'place' ? '地点' : '人物';
+      const tag = item.category === 'place' ? '地点' : item.category === 'term' ? '专有名词' : '人物';
       const modeTag = item.domainMode === 'fiction' ? '小说' : '古籍';
       const src = item.source === 'user' ? '自建' : '内置';
       const calLabel = formatCalendarLabel(item.calendar, item.calendarDetail);
@@ -470,16 +497,50 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
           );
         }
       } else if (item.subLabel) {
-        lines.push(`- **地域 / 地望**：${item.subLabel}`);
+        lines.push(`- **${item.category === 'term' ? '类别 / 标签' : '地域 / 地望'}**：${item.subLabel}`);
       }
       if (item.bio) lines.push(`\n${item.bio}`);
+      if (item.category === 'person' && item.experiences.length > 0) {
+        lines.push('', '### 人物经历表', '', '| 时间 / 时期 | 地点 | 经历 / 事迹 |', '| --- | --- | --- |');
+        for (const row of item.experiences) {
+          lines.push(
+            `| ${(row.time || '—').replace(/\|/g, '\\|')} | ${(row.place || '—').replace(/\|/g, '\\|')} | ${(row.event || '—').replace(/\|/g, '\\|')} |`
+          );
+        }
+      }
+      if (item.category === 'person' && item.relations.length > 0) {
+        lines.push('', '### 人物关系');
+        for (const rel of item.relations) {
+          const parts = [rel.type ? `【${rel.type}】` : '', rel.target, rel.note ? `— ${rel.note}` : ''].filter(Boolean);
+          lines.push(`- ${parts.join(' ')}`);
+        }
+      }
+      if (item.category === 'place' && item.placeAffiliations.length > 0) {
+        lines.push('', '### 地点隶属关系');
+        for (const aff of item.placeAffiliations) {
+          const parts = [
+            aff.parent,
+            aff.period ? `（${aff.period}）` : '',
+            aff.note ? `— ${aff.note}` : '',
+          ].filter(Boolean);
+          lines.push(`- ${parts.join(' ')}`);
+        }
+      }
+      if (item.category === 'place' && item.placeChanges.length > 0) {
+        lines.push('', '### 地点变迁表', '', '| 时期 / 年代 | 名称 / 建制 | 变迁说明 |', '| --- | --- | --- |');
+        for (const row of item.placeChanges) {
+          lines.push(
+            `| ${(row.time || '—').replace(/\|/g, '\\|')} | ${(row.nameOrStatus || '—').replace(/\|/g, '\\|')} | ${(row.event || '—').replace(/\|/g, '\\|')} |`
+          );
+        }
+      }
       lines.push('\n---\n');
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `人物地点辑录_${new Date().toISOString().slice(0, 10)}.md`;
+    link.download = `名物词条辑录_${new Date().toISOString().slice(0, 10)}.md`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -502,11 +563,11 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold font-classical text-slate-900 dark:text-slate-100">
-            人物地点 · 典籍名物索引
+            人物名物 · 典籍词条索引
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono-num">
             全库共 {countsSummary.total} 条记录（人物 {countsSummary.people} · 地点{' '}
-            {countsSummary.places} · 自建标记 {countsSummary.userCount}）
+            {countsSummary.places} · 专有名词 {countsSummary.terms} · 自建标记 {countsSummary.userCount}）
           </p>
         </div>
 
@@ -544,6 +605,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                   { id: 'all', label: '全部类型' },
                   { id: 'person', label: '人物' },
                   { id: 'place', label: '地点' },
+                  { id: 'term', label: '专有名词' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -558,6 +620,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                 >
                   {opt.id === 'person' && <User className="w-3 h-3 text-indigo-500" />}
                   {opt.id === 'place' && <MapPin className="w-3 h-3 text-orange-600" />}
+                  {opt.id === 'term' && <Tag className="w-3 h-3 text-teal-600" />}
                   <span>{opt.label}</span>
                 </button>
               ))}
@@ -619,7 +682,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索姓名、称号、地域或备注…"
+              placeholder="搜索姓名、词条、类别、地域或备注…"
               className="w-full h-8 pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
             />
           </div>
@@ -715,7 +778,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
               <option value="birthYear">排序：生年先后</option>
               <option value="deathYear">排序：卒年先后</option>
               <option value="name">排序：名称字顺</option>
-              <option value="category">排序：人物/地点分组</option>
+              <option value="category">排序：按词条类型分组</option>
               <option value="book">排序：所属典籍</option>
             </select>
 
@@ -736,10 +799,10 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
       {filteredAndSorted.length === 0 ? (
         <div className="rounded-xl border border-slate-200/85 dark:border-slate-800 bg-white/70 dark:bg-slate-900/50 p-10 text-center space-y-2">
           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-            没有符合当前多重筛选条件的人物或地点词条
+            没有符合当前多重筛选条件的词条记录
           </p>
           <p className="text-xs text-slate-400">
-            在阅读界面划选任意人名或地名点击“标人物 / 标地点”，即可切换古籍或小说模式补充词条。
+            在阅读界面划选任意文本点击“标人物 / 标地点 / 标名词”，即可切换古籍或小说模式补充词条。
           </p>
           {hasActiveFilters && (
             <button
@@ -756,6 +819,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {filteredAndSorted.map((item) => {
             const isPlace = item.category === 'place';
+            const isTerm = item.category === 'term';
             const isUser = item.source === 'user';
             const calLabel = formatCalendarLabel(item.calendar, item.calendarDetail);
             const birthText = formatLifeDate(
@@ -777,7 +841,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
               item.category === 'person' ? getPersonStatusNote(item) : item.subLabel;
 
             const metaSegments = [
-              isPlace ? '地点' : '人物',
+              isPlace ? '地点' : isTerm ? '专有名词' : '人物',
               isUser ? (item.domainMode === 'fiction' ? '小说' : '古籍') : '内置',
               calLabel,
               item.category === 'person' && (birthText || deathText) ? statusNote : '',
@@ -797,11 +861,15 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                         className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
                           isPlace
                             ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400'
-                            : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                            : isTerm
+                              ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400'
+                              : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
                         }`}
                       >
                         {isPlace ? (
                           <MapPin className="w-2.5 h-2.5" />
+                        ) : isTerm ? (
+                          <Tag className="w-2.5 h-2.5" />
                         ) : (
                           <User className="w-2.5 h-2.5" />
                         )}
@@ -837,7 +905,9 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                       className={`text-[11px] font-medium truncate ${
                         isPlace
                           ? 'text-orange-700 dark:text-orange-400'
-                          : 'text-blue-600 dark:text-blue-400'
+                          : isTerm
+                            ? 'text-teal-700 dark:text-teal-400'
+                            : 'text-blue-600 dark:text-blue-400'
                       }`}
                     >
                       {item.role}
@@ -857,7 +927,13 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                       </div>
                     ) : null
                   ) : item.subLabel ? (
-                    <div className="text-[11px] text-orange-700/85 dark:text-orange-400/90 truncate">
+                    <div
+                      className={`text-[11px] truncate ${
+                        isTerm
+                          ? 'text-teal-700/85 dark:text-teal-400/90'
+                          : 'text-orange-700/85 dark:text-orange-400/90'
+                      }`}
+                    >
                       {item.subLabel}
                     </div>
                   ) : null}
@@ -866,6 +942,43 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                   <p className="text-[12px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
                     {item.bio ? stripMarkdownPreview(item.bio) : '暂无备注'}
                   </p>
+
+                  {/* Structured Summary Line */}
+                  {item.category === 'person' &&
+                    (item.experiences.length > 0 || item.relations.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-indigo-600/85 dark:text-indigo-300/85 tabular-nums">
+                        {item.experiences.length > 0 && (
+                          <span>经历 {item.experiences.length} 条</span>
+                        )}
+                        {item.relations.length > 0 && (
+                          <span className="truncate">
+                            关系：{item.relations
+                              .slice(0, 2)
+                              .map((r) => (r.type ? `${r.target}(${r.type})` : r.target))
+                              .join('、')}
+                            {item.relations.length > 2 ? ` 等${item.relations.length}人` : ''}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  {item.category === 'place' &&
+                    (item.placeChanges.length > 0 || item.placeAffiliations.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-orange-600/85 dark:text-orange-300/85 tabular-nums">
+                        {item.placeAffiliations.length > 0 && (
+                          <span className="truncate">
+                            隶属：{item.placeAffiliations
+                              .slice(0, 2)
+                              .map((a) => a.parent)
+                              .filter(Boolean)
+                              .join('、')}
+                            {item.placeAffiliations.length > 2 ? ` 等${item.placeAffiliations.length}处` : ''}
+                          </span>
+                        )}
+                        {item.placeChanges.length > 0 && (
+                          <span>变迁 {item.placeChanges.length} 条</span>
+                        )}
+                      </div>
+                    )}
                 </div>
 
                 {/* Hairline Footer Actions */}
@@ -923,7 +1036,7 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setEditingDraft(draftFromUserEntityMark(raw))}
-                            title="编辑人物/地点与历法生卒"
+                            title="编辑词条卡片"
                             className="p-1 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                           >
                             <Edit3 className="w-3 h-3" />
@@ -972,6 +1085,22 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
         bookTitle={editingBookContext.bookTitle}
         chapterTitle={editingBookContext.chapterTitle}
         contextText={editingBookContext.contextText}
+        personSuggestions={Array.from(
+          new Set(
+            allRecords
+              .filter((r) => r.category === 'person')
+              .map((r) => r.name.trim())
+              .filter(Boolean)
+          )
+        )}
+        placeSuggestions={Array.from(
+          new Set(
+            allRecords
+              .filter((r) => r.category === 'place')
+              .map((r) => r.name.trim())
+              .filter(Boolean)
+          )
+        )}
         onSave={async (draft) => {
           if (draft.markId) {
             await onUpdateEntityMark(draft.markId, {
@@ -993,6 +1122,10 @@ export const EntitiesHubView: React.FC<EntitiesHubViewProps> = ({
               deathDay: draft.deathDay,
               courtesyName: draft.courtesyName,
               applyToBook: draft.applyToBook,
+              experiences: draft.experiences,
+              relations: draft.relations,
+              placeChanges: draft.placeChanges,
+              placeAffiliations: draft.placeAffiliations,
             });
           }
           setEditingDraft(null);

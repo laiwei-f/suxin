@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
-import { ArrowUpRight, BookOpenCheck, MapPin, Search, Sparkles, User, Users, X } from 'lucide-react';
+import { ArrowUpRight, BookOpenCheck, MapPin, Search, Sparkles, Tag, User, Users, X } from 'lucide-react';
 import { getAiAnnotationKind } from '../lib/annotationAnchor';
 import { stripMarkdownPreview } from './MarkdownContent';
 import {
@@ -349,6 +349,10 @@ export const EntitiesModal: React.FC<{
       deathText: formatLifeDate(m.deathYear, m.deathMonth, m.deathDay, m.deathEra, m.calendar),
       chapterId: m.chapterId,
       paragraphId: m.paragraphId,
+      expCount: (m.experiences || []).length,
+      relCount: (m.relations || []).length,
+      chgCount: (m.placeChanges || []).length,
+      affParents: (m.placeAffiliations || []).map((a) => a.parent).filter(Boolean),
     })),
     ...builtinEntities.map((e) => {
       const loc = builtinLocMap.get(e.id);
@@ -367,6 +371,10 @@ export const EntitiesModal: React.FC<{
         deathText: '',
         chapterId: loc?.chapterId || '',
         paragraphId: loc?.paragraphId || '',
+        expCount: 0,
+        relCount: 0,
+        chgCount: 0,
+        affParents: [] as string[],
       };
     }),
   ].filter((item) => (filterCat === 'all' ? true : item.category === filterCat));
@@ -377,6 +385,9 @@ export const EntitiesModal: React.FC<{
   const placeCount =
     bookUserMarks.filter((m) => m.category === 'place').length +
     builtinEntities.filter((e) => e.category === 'place').length;
+  const termCount =
+    bookUserMarks.filter((m) => m.category === 'term').length +
+    builtinEntities.filter((e) => e.category === 'term').length;
 
   return (
     <div
@@ -394,10 +405,10 @@ export const EntitiesModal: React.FC<{
             </span>
             <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-                人物与地点词条 · 《{book.title}》
+                名物词条 · 《{book.title}》
               </h3>
               <p className="text-[11px] text-slate-400 truncate">
-                划选正文可随时标记人物或地点，点击右侧回溯可定位到原文段落
+                划选正文可随时标记人物、地点或专有名词，点击右侧回溯可定位到原文段落
               </p>
             </div>
           </div>
@@ -422,7 +433,7 @@ export const EntitiesModal: React.FC<{
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
-              全部 ({personCount + placeCount})
+              全部 ({personCount + placeCount + termCount})
             </button>
             <button
               type="button"
@@ -448,6 +459,18 @@ export const EntitiesModal: React.FC<{
               <MapPin className="w-3 h-3" />
               <span>地点 ({placeCount})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setFilterCat('term')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap tabular-nums ${
+                filterCat === 'term'
+                  ? 'bg-white dark:bg-slate-700 text-teal-600 dark:text-teal-300 shadow-xs'
+                  : 'text-slate-500 hover:text-teal-600'
+              }`}
+            >
+              <Tag className="w-3 h-3" />
+              <span>专有名词 ({termCount})</span>
+            </button>
           </div>
 
           <span className="text-[11px] text-slate-400 tabular-nums hidden sm:inline">
@@ -458,13 +481,14 @@ export const EntitiesModal: React.FC<{
         <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 content-start">
           {combined.length === 0 ? (
             <div className="col-span-full py-12 text-center text-xs text-slate-400">
-              当前分类暂无词条；在阅读正文划选人名或地名，点击“标人物 / 标地点”即可添加。
+              当前分类暂无词条；在阅读正文划选文本，点击“标人物 / 标地点 / 标名词”即可添加。
             </div>
           ) : (
             combined.map((ent) => {
               const isPlace = ent.category === 'place';
+              const isTerm = ent.category === 'term';
               const metaParts = [
-                isPlace ? '地点' : '人物',
+                isPlace ? '地点' : isTerm ? '专有名词' : '人物',
                 ent.source === 'user' ? (ent.domainMode === 'fiction' ? '小说' : '古籍') : '内置',
                 ent.source === 'user' ? '自建' : '',
                 ent.calendarLabel,
@@ -483,10 +507,18 @@ export const EntitiesModal: React.FC<{
                           className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
                             isPlace
                               ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400'
-                              : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                              : isTerm
+                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400'
+                                : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
                           }`}
                         >
-                          {isPlace ? <MapPin className="w-2.5 h-2.5" /> : <User className="w-2.5 h-2.5" />}
+                          {isPlace ? (
+                            <MapPin className="w-2.5 h-2.5" />
+                          ) : isTerm ? (
+                            <Tag className="w-2.5 h-2.5" />
+                          ) : (
+                            <User className="w-2.5 h-2.5" />
+                          )}
                         </span>
                         <span className="text-slate-400 dark:text-slate-500 truncate">
                           {metaParts.join(' · ')}
@@ -516,14 +548,16 @@ export const EntitiesModal: React.FC<{
                         className={`text-[11px] font-medium truncate ${
                           isPlace
                             ? 'text-orange-700 dark:text-orange-400'
-                            : 'text-blue-600 dark:text-blue-400'
+                            : isTerm
+                              ? 'text-teal-700 dark:text-teal-400'
+                              : 'text-blue-600 dark:text-blue-400'
                         }`}
                       >
                         {ent.role}
                       </div>
                     )}
 
-                    {!isPlace && (ent.birthText || ent.deathText) && (
+                    {!isPlace && !isTerm && (ent.birthText || ent.deathText) && (
                       <div className="text-[11px] tabular-nums font-mono-num text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2">
                         {ent.birthText && <span>生 {ent.birthText}</span>}
                         {ent.deathText && <span>逝 {ent.deathText}</span>}
@@ -533,6 +567,22 @@ export const EntitiesModal: React.FC<{
                     <p className="text-[11.5px] text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
                       {ent.bio ? stripMarkdownPreview(ent.bio) : '暂无备注'}
                     </p>
+                    {!isPlace && !isTerm && (ent.expCount > 0 || ent.relCount > 0) && (
+                      <div className="text-[10.5px] text-indigo-600/85 dark:text-indigo-300/85 tabular-nums flex flex-wrap gap-x-2">
+                        {ent.expCount > 0 && <span>经历 {ent.expCount} 条</span>}
+                        {ent.relCount > 0 && <span>关系 {ent.relCount} 条</span>}
+                      </div>
+                    )}
+                    {isPlace && (ent.affParents.length > 0 || ent.chgCount > 0) && (
+                      <div className="text-[10.5px] text-orange-600/85 dark:text-orange-300/85 tabular-nums flex flex-wrap gap-x-2">
+                        {ent.affParents.length > 0 && (
+                          <span className="truncate">
+                            隶属：{ent.affParents.slice(0, 2).join('、')}
+                          </span>
+                        )}
+                        {ent.chgCount > 0 && <span>变迁 {ent.chgCount} 条</span>}
+                      </div>
+                    )}
                   </div>
 
                   {/* Crisp Hairline Footer */}
@@ -546,7 +596,7 @@ export const EntitiesModal: React.FC<{
                       className="font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-1 transition-colors whitespace-nowrap"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>{isPlace ? '考证地理' : 'AI 考据'}</span>
+                      <span>{isPlace ? '考证地理' : isTerm ? '考证词条' : 'AI 考据'}</span>
                     </button>
 
                     {ent.chapterId && ent.paragraphId && (

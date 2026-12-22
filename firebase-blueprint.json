@@ -246,7 +246,7 @@
     },
     "EntityMark": {
       "title": "EntityMark",
-      "description": "User-annotated person or place entity card attached to a paragraph.",
+      "description": "User-annotated person, place, or proper noun entity card attached to a paragraph.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -271,7 +271,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["person", "place"]
+          "enum": ["person", "place", "term"]
         },
         "domainMode": {
           "type": "string",
@@ -341,6 +341,22 @@
         "applyToBook": {
           "type": "boolean",
           "description": "Whether this entity card automatically highlights all occurrences across the entire book."
+        },
+        "experiences": {
+          "type": "array",
+          "description": "Optional chronological experience table rows for person cards (max 30 items)."
+        },
+        "relations": {
+          "type": "array",
+          "description": "Optional interpersonal relationship rows for person cards (max 30 items)."
+        },
+        "placeChanges": {
+          "type": "array",
+          "description": "Optional historical change table rows for place cards (max 30 items)."
+        },
+        "placeAffiliations": {
+          "type": "array",
+          "description": "Optional parent-location/polity affiliation rows for place cards (max 20 items)."
         },
         "createdAt": {
           "type": "string",
@@ -422,7 +438,7 @@
     },
     "/entityMarks/{markId}": {
       "schema": { "$ref": "#/entities/EntityMark" },
-      "description": "User-annotated person and place entity markers and detail cards."
+      "description": "User-annotated person, place, and proper noun entity markers and detail cards."
     },
     "/paragraphTranslations/{translationId}": {
       "schema": { "$ref": "#/entities/ParagraphTranslation" },

@@ -42,6 +42,12 @@ service cloud.firestore {
         && (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 40));
     }
 
+    function isValidEntityRowList(list, maxLen) {
+      return list is list
+        && list.size() <= maxLen
+        && (list.size() == 0 || list[0] is map);
+    }
+
     // --- Validation Blueprints ---
     function isValidUserPreference(data) {
       return data.keys().hasAll(['uid', 'fontSize', 'showTranslation', 'showInlineNotes', 'updatedAt'])
@@ -128,13 +134,13 @@ service cloud.firestore {
 
     function isValidEntityMark(data) {
       return data.keys().hasAll(['ownerId', 'bookId', 'chapterId', 'paragraphId', 'category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'bookId', 'chapterId', 'paragraphId', 'category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'bookId', 'chapterId', 'paragraphId', 'category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'applyToBook', 'experiences', 'relations', 'placeChanges', 'placeAffiliations', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && isValidSlug(data.bookId)
         && isValidSlug(data.chapterId)
         && isValidSlug(data.paragraphId)
-        && data.category in ['person', 'place']
+        && data.category in ['person', 'place', 'term']
         && data.domainMode in ['classic', 'fiction']
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.subLabel is string && data.subLabel.size() <= 60
@@ -151,6 +157,11 @@ service cloud.firestore {
         && data.deathMonth is string && data.deathMonth.size() <= 16
         && data.deathDay is string && data.deathDay.size() <= 16
         && data.courtesyName is string && data.courtesyName.size() <= 60
+        && (!('applyToBook' in data) || data.applyToBook is bool)
+        && (!('experiences' in data) || isValidEntityRowList(data.experiences, 30))
+        && (!('relations' in data) || isValidEntityRowList(data.relations, 30))
+        && (!('placeChanges' in data) || isValidEntityRowList(data.placeChanges, 30))
+        && (!('placeAffiliations' in data) || isValidEntityRowList(data.placeAffiliations, 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -288,7 +299,7 @@ service cloud.firestore {
         && incoming().paragraphId == existing().paragraphId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'domainMode', 'name', 'subLabel', 'role', 'bio', 'calendar', 'calendarDetail', 'birthEra', 'birthYear', 'birthMonth', 'birthDay', 'deathEra', 'deathYear', 'deathMonth', 'deathDay', 'courtesyName', 'applyToBook', 'experiences', 'relations', 'placeChanges', 'placeAffiliations', 'updatedAt']);
       allow delete: if isVerified() && isValidId(markId) && isOwner(existing().ownerId);
     }
 

@@ -242,6 +242,7 @@ app.post('/api/ai/entity-fill', async (req, res) => {
     }
 
     const isPlace = category === 'place';
+    const isTerm = category === 'term';
     const isFiction = domainMode === 'fiction';
 
     let taskPrompt = '';
@@ -257,6 +258,18 @@ app.post('/api/ai/entity-fill', async (req, res) => {
 2. role：15字以内的历史所属或地理方位定位（如“战国赵地重镇”“关中平原腹地”）；
 3. bio：70-150字左右的地理沿革、在该书/历史中的重要事件与背景说明；
 其余人物生卒字段全部留空字符串 ""。`;
+    } else if (isTerm && isFiction) {
+      taskPrompt = `请结合小说/文学作品《${bookTitle || '作品'}》（${chapterTitle || '当前章节'}）及上下文语境，简明整理专有名词「${name.trim()}」：
+1. subLabel：4-12字以内的词条类别或简短标签（如“魔术体系”“组织势力”“神器装备”“种族称号”）；
+2. role：15字以内的所属势力、体系或领域定位（如“米里斯教团·核心制度”“上级攻击魔术”）；
+3. bio：70-150字左右的设定释义、运作机制与在剧情中的作用说明；
+其余人物生卒与字号字段全部留空字符串 ""。`;
+    } else if (isTerm) {
+      taskPrompt = `请结合典籍《${bookTitle || '典籍'}》（${chapterTitle || '当前篇目'}）及上下文语境，简明考证专有名词「${name.trim()}」：
+1. subLabel：4-12字以内的类别或时期简称（如“官职制度”“礼制器物”“学派术语”“历史事件”）；
+2. role：15字以内的所属领域、朝代或体系定位（如“西周宗法制度”“秦汉中央官职”）；
+3. bio：70-150字左右的释义、渊源流变及在典籍语境中的含义说明；
+其余人物生卒与字号字段全部留空字符串 ""。`;
     } else if (isFiction) {
       taskPrompt = `请结合小说/文学作品《${bookTitle || '作品'}》（${chapterTitle || '当前章节'}）及上下文语境，简明整理角色「${name.trim()}」：
 1. courtesyName：称号、外号或常用别名（没有则填 ""）；

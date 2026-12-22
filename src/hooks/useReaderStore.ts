@@ -52,6 +52,10 @@ import {
   EntityCalendar,
   EntityCategory,
   EntityDomainMode,
+  EntityExperienceItem,
+  EntityPlaceAffiliationItem,
+  EntityPlaceChangeItem,
+  EntityRelationItem,
   HighlightColor,
   ReaderPreferences,
   UserEntityMark,
@@ -60,6 +64,11 @@ import {
 import {
   normalizeCalendar,
   normalizeDomainMode,
+  normalizeEntityCategory,
+  normalizeExperiences,
+  normalizePlaceAffiliations,
+  normalizePlaceChanges,
+  normalizeRelations,
 } from '../lib/entityUtils';
 import {
   BookFingerprintEntry,
@@ -487,7 +496,7 @@ export function useReaderStore() {
             bookId: String(data.bookId || ''),
             chapterId: String(data.chapterId || ''),
             paragraphId: String(data.paragraphId || ''),
-            category: data.category === 'place' ? 'place' : 'person',
+            category: normalizeEntityCategory(data.category),
             domainMode: normalizeDomainMode(data.domainMode),
             name: String(data.name || ''),
             subLabel: String(data.subLabel || ''),
@@ -506,6 +515,10 @@ export function useReaderStore() {
             courtesyName: String(data.courtesyName || ''),
             applyToBook:
               typeof data.applyToBook === 'boolean' ? data.applyToBook : undefined,
+            experiences: normalizeExperiences(data.experiences),
+            relations: normalizeRelations(data.relations),
+            placeChanges: normalizePlaceChanges(data.placeChanges),
+            placeAffiliations: normalizePlaceAffiliations(data.placeAffiliations),
             createdAtMs: tsToMs(data.createdAt),
             updatedAtMs: tsToMs(data.updatedAt),
           };
@@ -927,6 +940,10 @@ export function useReaderStore() {
       deathDay?: string;
       courtesyName?: string;
       applyToBook?: boolean;
+      experiences?: EntityExperienceItem[];
+      relations?: EntityRelationItem[];
+      placeChanges?: EntityPlaceChangeItem[];
+      placeAffiliations?: EntityPlaceAffiliationItem[];
     }) => {
       const cleanName = input.name.trim().slice(0, 80);
       if (!cleanName) return;
@@ -942,6 +959,11 @@ export function useReaderStore() {
       const cleanDeathMonth = input.category === 'person' ? (input.deathMonth || '').trim().slice(0, 16) : '';
       const cleanDeathDay = input.category === 'person' ? (input.deathDay || '').trim().slice(0, 16) : '';
       const cleanCourtesyName = input.category === 'person' ? (input.courtesyName || '').trim().slice(0, 60) : '';
+      const cleanExperiences = input.category === 'person' ? normalizeExperiences(input.experiences) : [];
+      const cleanRelations = input.category === 'person' ? normalizeRelations(input.relations) : [];
+      const cleanPlaceChanges = input.category === 'place' ? normalizePlaceChanges(input.placeChanges) : [];
+      const cleanPlaceAffiliations =
+        input.category === 'place' ? normalizePlaceAffiliations(input.placeAffiliations) : [];
       const cleanApplyToBook =
         typeof input.applyToBook === 'boolean' ? input.applyToBook : cleanName.length >= 2;
       const cleanSubLabel = input.subLabel.trim().slice(0, 60);
@@ -975,6 +997,10 @@ export function useReaderStore() {
           deathDay: cleanDeathDay,
           courtesyName: cleanCourtesyName,
           applyToBook: cleanApplyToBook,
+          experiences: cleanExperiences,
+          relations: cleanRelations,
+          placeChanges: cleanPlaceChanges,
+          placeAffiliations: cleanPlaceAffiliations,
           createdAtMs: now,
           updatedAtMs: now,
         };
@@ -1007,6 +1033,10 @@ export function useReaderStore() {
           deathDay: cleanDeathDay,
           courtesyName: cleanCourtesyName,
           applyToBook: cleanApplyToBook,
+          ...(cleanExperiences.length > 0 ? { experiences: cleanExperiences } : {}),
+          ...(cleanRelations.length > 0 ? { relations: cleanRelations } : {}),
+          ...(cleanPlaceChanges.length > 0 ? { placeChanges: cleanPlaceChanges } : {}),
+          ...(cleanPlaceAffiliations.length > 0 ? { placeAffiliations: cleanPlaceAffiliations } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1039,6 +1069,10 @@ export function useReaderStore() {
         deathDay?: string;
         courtesyName?: string;
         applyToBook?: boolean;
+        experiences?: EntityExperienceItem[];
+        relations?: EntityRelationItem[];
+        placeChanges?: EntityPlaceChangeItem[];
+        placeAffiliations?: EntityPlaceAffiliationItem[];
       }
     ) => {
       const cleanName = patch.name.trim().slice(0, 80);
@@ -1055,6 +1089,18 @@ export function useReaderStore() {
       const cleanDeathMonth = patch.category === 'person' ? (patch.deathMonth || '').trim().slice(0, 16) : '';
       const cleanDeathDay = patch.category === 'person' ? (patch.deathDay || '').trim().slice(0, 16) : '';
       const cleanCourtesyName = patch.category === 'person' ? (patch.courtesyName || '').trim().slice(0, 60) : '';
+      const hasExperiences = patch.experiences !== undefined;
+      const hasRelations = patch.relations !== undefined;
+      const hasPlaceChanges = patch.placeChanges !== undefined;
+      const hasPlaceAffiliations = patch.placeAffiliations !== undefined;
+      const cleanExperiences =
+        patch.category === 'person' ? normalizeExperiences(patch.experiences) : [];
+      const cleanRelations =
+        patch.category === 'person' ? normalizeRelations(patch.relations) : [];
+      const cleanPlaceChanges =
+        patch.category === 'place' ? normalizePlaceChanges(patch.placeChanges) : [];
+      const cleanPlaceAffiliations =
+        patch.category === 'place' ? normalizePlaceAffiliations(patch.placeAffiliations) : [];
       const hasApplyToBook = typeof patch.applyToBook === 'boolean';
       const cleanSubLabel = patch.subLabel.trim().slice(0, 60);
       const cleanRole = patch.role.trim().slice(0, 120);
@@ -1084,6 +1130,18 @@ export function useReaderStore() {
                   deathDay: cleanDeathDay,
                   courtesyName: cleanCourtesyName,
                   ...(hasApplyToBook ? { applyToBook: patch.applyToBook } : {}),
+                  ...(hasExperiences || patch.category !== 'person'
+                    ? { experiences: cleanExperiences }
+                    : {}),
+                  ...(hasRelations || patch.category !== 'person'
+                    ? { relations: cleanRelations }
+                    : {}),
+                  ...(hasPlaceChanges || patch.category !== 'place'
+                    ? { placeChanges: cleanPlaceChanges }
+                    : {}),
+                  ...(hasPlaceAffiliations || patch.category !== 'place'
+                    ? { placeAffiliations: cleanPlaceAffiliations }
+                    : {}),
                   updatedAtMs: Date.now(),
                 }
               : m
@@ -1113,6 +1171,18 @@ export function useReaderStore() {
           deathDay: cleanDeathDay,
           courtesyName: cleanCourtesyName,
           ...(hasApplyToBook ? { applyToBook: patch.applyToBook } : {}),
+          ...(hasExperiences || patch.category !== 'person'
+            ? { experiences: cleanExperiences }
+            : {}),
+          ...(hasRelations || patch.category !== 'person'
+            ? { relations: cleanRelations }
+            : {}),
+          ...(hasPlaceChanges || patch.category !== 'place'
+            ? { placeChanges: cleanPlaceChanges }
+            : {}),
+          ...(hasPlaceAffiliations || patch.category !== 'place'
+            ? { placeAffiliations: cleanPlaceAffiliations }
+            : {}),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {

@@ -654,7 +654,9 @@ function ReaderWorkspace() {
               handleAnalyzePassage(
                 category === 'place'
                   ? `请结合《${currentBook.title}》考证地点「${name}」的古今地望与历史沿革。`
-                  : `请结合《${currentBook.title}》介绍历史人物「${name}」的生平事迹与历史影响。`,
+                  : category === 'term'
+                    ? `请结合《${currentBook.title}》考证专有名词「${name}」的释义、渊源与相关设定。`
+                    : `请结合《${currentBook.title}》介绍历史人物「${name}」的生平事迹与历史影响。`,
                 'glossary'
               )
             }

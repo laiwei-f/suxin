@@ -1,7 +1,12 @@
 import {
   BookData,
   EntityCalendar,
+  EntityCategory,
   EntityDomainMode,
+  EntityExperienceItem,
+  EntityPlaceAffiliationItem,
+  EntityPlaceChangeItem,
+  EntityRelationItem,
   UserEntityMark,
 } from '../types/reader';
 
@@ -25,6 +30,104 @@ export function normalizeCalendar(val: unknown): EntityCalendar {
 export function normalizeDomainMode(val: unknown): EntityDomainMode {
   return val === 'fiction' ? 'fiction' : 'classic';
 }
+
+export function normalizeEntityCategory(val: unknown): EntityCategory {
+  if (val === 'place') return 'place';
+  if (val === 'term') return 'term';
+  return 'person';
+}
+
+export const MAX_ENTITY_EXPERIENCES = 30;
+export const MAX_ENTITY_RELATIONS = 30;
+export const MAX_ENTITY_PLACE_CHANGES = 30;
+export const MAX_ENTITY_PLACE_AFFILIATIONS = 20;
+
+export function normalizeExperiences(val: unknown): EntityExperienceItem[] {
+  if (!Array.isArray(val)) return [];
+  const out: EntityExperienceItem[] = [];
+  for (const raw of val) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const time = String(item.time || '').trim().slice(0, 40);
+    const place = String(item.place || '').trim().slice(0, 60);
+    const event = String(item.event || '').trim().slice(0, 240);
+    if (!time && !place && !event) continue;
+    out.push(place ? { time, place, event } : { time, event });
+    if (out.length >= MAX_ENTITY_EXPERIENCES) break;
+  }
+  return out;
+}
+
+export function normalizeRelations(val: unknown): EntityRelationItem[] {
+  if (!Array.isArray(val)) return [];
+  const out: EntityRelationItem[] = [];
+  for (const raw of val) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const target = String(item.target || '').trim().slice(0, 60);
+    const type = String(item.type || '').trim().slice(0, 40);
+    const note = String(item.note || '').trim().slice(0, 160);
+    if (!target && !type && !note) continue;
+    out.push(note ? { target, type, note } : { target, type });
+    if (out.length >= MAX_ENTITY_RELATIONS) break;
+  }
+  return out;
+}
+
+export function normalizePlaceChanges(val: unknown): EntityPlaceChangeItem[] {
+  if (!Array.isArray(val)) return [];
+  const out: EntityPlaceChangeItem[] = [];
+  for (const raw of val) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const time = String(item.time || '').trim().slice(0, 40);
+    const nameOrStatus = String(item.nameOrStatus || '').trim().slice(0, 60);
+    const event = String(item.event || '').trim().slice(0, 240);
+    if (!time && !nameOrStatus && !event) continue;
+    out.push(nameOrStatus ? { time, nameOrStatus, event } : { time, event });
+    if (out.length >= MAX_ENTITY_PLACE_CHANGES) break;
+  }
+  return out;
+}
+
+export function normalizePlaceAffiliations(val: unknown): EntityPlaceAffiliationItem[] {
+  if (!Array.isArray(val)) return [];
+  const out: EntityPlaceAffiliationItem[] = [];
+  for (const raw of val) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const parent = String(item.parent || '').trim().slice(0, 60);
+    const period = String(item.period || '').trim().slice(0, 40);
+    const note = String(item.note || '').trim().slice(0, 160);
+    if (!parent && !period && !note) continue;
+    out.push({
+      parent,
+      ...(period ? { period } : {}),
+      ...(note ? { note } : {}),
+    });
+    if (out.length >= MAX_ENTITY_PLACE_AFFILIATIONS) break;
+  }
+  return out;
+}
+
+export const PERSON_RELATION_PRESETS = [
+  '父子',
+  '母子',
+  '夫妻',
+  '兄弟',
+  '姐妹',
+  '家族成员',
+  '师徒',
+  '君臣',
+  '上司',
+  '下属',
+  '同僚',
+  '好友',
+  '盟友',
+  '恋人',
+  '对手',
+  '仇敌',
+];
 
 export function guessBookDomainMode(book?: BookData | null): EntityDomainMode {
   if (!book) return 'classic';
@@ -252,7 +355,7 @@ export function getEntityInlineDisplayText(
     | 'deathDay'
   >
 ): string {
-  if (mark.category === 'place') {
+  if (mark.category === 'place' || mark.category === 'term') {
     return (mark.subLabel || '').trim();
   }
 

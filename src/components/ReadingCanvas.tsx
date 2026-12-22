@@ -18,6 +18,7 @@ import {
   Plus,
   Sparkles,
   Star,
+  Tag,
   Trash2,
   User,
   X,
@@ -45,7 +46,11 @@ import {
   EntityCalendar,
   EntityCategory,
   EntityDomainMode,
+  EntityExperienceItem,
   EntityInfo,
+  EntityPlaceAffiliationItem,
+  EntityPlaceChangeItem,
+  EntityRelationItem,
   HighlightColor,
   ParagraphData,
   ReaderPreferences,
@@ -108,6 +113,10 @@ interface ReadingCanvasProps {
     deathDay?: string;
     courtesyName?: string;
     applyToBook?: boolean;
+    experiences?: EntityExperienceItem[];
+    relations?: EntityRelationItem[];
+    placeChanges?: EntityPlaceChangeItem[];
+    placeAffiliations?: EntityPlaceAffiliationItem[];
   }) => Promise<void>;
   onUpdateEntityMark: (
     id: string,
@@ -130,6 +139,10 @@ interface ReadingCanvasProps {
       deathDay?: string;
       courtesyName?: string;
       applyToBook?: boolean;
+      experiences?: EntityExperienceItem[];
+      relations?: EntityRelationItem[];
+      placeChanges?: EntityPlaceChangeItem[];
+      placeAffiliations?: EntityPlaceAffiliationItem[];
     }
   ) => Promise<void>;
   onDeleteEntityMark: (id: string) => Promise<void>;
@@ -572,6 +585,7 @@ function renderTextWithEntitiesAndHighlights(
 
     const tokenText = text.slice(m.start, m.end);
     const isPlace = m.mark.category === 'place';
+    const isTerm = m.mark.category === 'term';
 
     // Check if any highlight annotation encompasses this entity token so leader lines still attach cleanly
     const coveringAnnIds = highlights
@@ -600,16 +614,20 @@ function renderTextWithEntitiesAndHighlights(
           ev.stopPropagation();
           onClickEntityMark(m.mark);
         }}
-        title={`${isPlace ? '地点标记' : '人物标记'}：${m.mark.name}${m.mark.role ? `（${m.mark.role}）` : ''} — 点击查看或编辑卡片`}
+        title={`${isPlace ? '地点标记' : isTerm ? '专有名词标记' : '人物标记'}：${m.mark.name}${m.mark.role ? `（${m.mark.role}）` : ''} — 点击查看或编辑卡片`}
         className={`inline mx-[1px] px-[2px] py-0 rounded-sm border-b-[1.5px] transition-colors align-baseline cursor-pointer text-slate-900 dark:text-slate-100 ${
           isPlace
             ? 'border-dashed border-orange-400/80 dark:border-orange-400/65 bg-orange-50/35 dark:bg-orange-950/20 hover:border-solid hover:border-orange-500 hover:bg-orange-100/70 dark:hover:bg-orange-900/40'
-            : 'border-indigo-400/70 dark:border-indigo-400/55 bg-indigo-50/30 dark:bg-indigo-950/20 hover:border-indigo-500 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40'
+            : isTerm
+              ? 'border-dotted border-teal-500/80 dark:border-teal-400/65 bg-teal-50/35 dark:bg-teal-950/20 hover:border-solid hover:border-teal-500 hover:bg-teal-100/70 dark:hover:bg-teal-900/40'
+              : 'border-indigo-400/70 dark:border-indigo-400/55 bg-indigo-50/30 dark:bg-indigo-950/20 hover:border-indigo-500 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40'
         } ${
           isTracedEntity
             ? isPlace
               ? 'border-solid ring-2 ring-offset-1 ring-orange-500 bg-orange-100/95 dark:bg-orange-900/70 dark:ring-offset-slate-900 rounded'
-              : 'ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/95 dark:bg-indigo-900/70 dark:ring-offset-slate-900 rounded'
+              : isTerm
+                ? 'border-solid ring-2 ring-offset-1 ring-teal-500 bg-teal-100/95 dark:bg-teal-900/70 dark:ring-offset-slate-900 rounded'
+                : 'ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/95 dark:bg-indigo-900/70 dark:ring-offset-slate-900 rounded'
             : hasFocusedAnn
               ? 'ring-2 ring-blue-500/80 rounded'
               : ''
@@ -617,6 +635,8 @@ function renderTextWithEntitiesAndHighlights(
       >
         {isPlace ? (
           <MapPin className="inline w-2.5 h-2.5 mr-[1.5px] -translate-y-[1px] text-orange-500/80 dark:text-orange-400/80" />
+        ) : isTerm ? (
+          <Tag className="inline w-2.5 h-2.5 mr-[1.5px] -translate-y-[1px] text-teal-600/80 dark:text-teal-400/80" />
         ) : (
           <User className="inline w-2.5 h-2.5 mr-[1.5px] -translate-y-[1px] text-indigo-500/75 dark:text-indigo-400/75" />
         )}
@@ -629,7 +649,9 @@ function renderTextWithEntitiesAndHighlights(
               className={`ml-0.5 text-[10px] font-sans font-mono-num ${
                 isPlace
                   ? 'text-orange-600/80 dark:text-orange-300/80'
-                  : 'text-indigo-600/75 dark:text-indigo-300/80'
+                  : isTerm
+                    ? 'text-teal-600/85 dark:text-teal-300/85'
+                    : 'text-indigo-600/75 dark:text-indigo-300/80'
               }`}
             >
               {inlineMeta}
@@ -1323,6 +1345,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         deathDay: draft.deathDay,
         courtesyName: draft.courtesyName,
         applyToBook: draft.applyToBook,
+        experiences: draft.experiences,
+        relations: draft.relations,
+        placeChanges: draft.placeChanges,
+        placeAffiliations: draft.placeAffiliations,
       });
     } else {
       await onAddEntityMark({
@@ -1347,6 +1373,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         deathDay: draft.deathDay,
         courtesyName: draft.courtesyName,
         applyToBook: draft.applyToBook,
+        experiences: draft.experiences,
+        relations: draft.relations,
+        placeChanges: draft.placeChanges,
+        placeAffiliations: draft.placeAffiliations,
       });
     }
     setEntityComposer(null);
@@ -1841,6 +1871,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               (entity && entity.name === paraTracedEntity.name))
         );
         const isPlaceBuiltin = entity?.category === 'place';
+        const isTermBuiltin = entity?.category === 'term';
         return (
           <button
             key={idx}
@@ -1854,10 +1885,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               isTracedBuiltin
                 ? isPlaceBuiltin
                   ? 'border-orange-500 ring-2 ring-offset-1 ring-orange-500 bg-orange-100/90 dark:bg-orange-900/65 dark:ring-offset-slate-900 rounded'
-                  : 'border-indigo-500 ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/90 dark:bg-indigo-900/65 dark:ring-offset-slate-900 rounded'
+                  : isTermBuiltin
+                    ? 'border-teal-500 ring-2 ring-offset-1 ring-teal-500 bg-teal-100/90 dark:bg-teal-900/65 dark:ring-offset-slate-900 rounded'
+                    : 'border-indigo-500 ring-2 ring-offset-1 ring-indigo-500 bg-indigo-100/90 dark:bg-indigo-900/65 dark:ring-offset-slate-900 rounded'
                 : isPlaceBuiltin
                   ? 'border-dashed border-orange-400/75 dark:border-orange-500/60 hover:border-solid hover:border-orange-500 hover:bg-orange-50/70 dark:hover:bg-orange-950/35'
-                  : 'border-slate-400/70 dark:border-slate-500/70 hover:border-indigo-500 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/35'
+                  : isTermBuiltin
+                    ? 'border-dotted border-teal-500/75 dark:border-teal-500/60 hover:border-solid hover:border-teal-500 hover:bg-teal-50/70 dark:hover:bg-teal-950/35'
+                    : 'border-slate-400/70 dark:border-slate-500/70 hover:border-indigo-500 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/35'
             }`}
           >
             <span>{seg.text}</span>
@@ -2101,7 +2136,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           <div
             onClick={(e) => e.stopPropagation()}
             style={{ top: selectionPopover.top, left: selectionPopover.left }}
-            className="absolute z-40 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white shadow-xl border border-slate-700/80 px-2.5 py-1.5 flex items-center gap-1 flex-wrap max-w-[440px]"
+            className="absolute z-40 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white shadow-xl border border-slate-700/80 px-2.5 py-1.5 flex items-center gap-1 flex-wrap max-w-[520px]"
           >
             {(['amber', 'blue', 'emerald', 'rose'] as HighlightColor[]).map((color) => (
               <button
@@ -2144,6 +2179,16 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             >
               <MapPin className="w-3.5 h-3.5 text-orange-300" />
               <span>标地点</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openEntityComposerFromSelection('term')}
+              title="将选中文本标记为专有名词词条"
+              className="px-2 py-1 rounded-xl hover:bg-white/15 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              <Tag className="w-3.5 h-3.5 text-teal-300" />
+              <span>标名词</span>
             </button>
 
             <button
@@ -3023,12 +3068,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               ? liveUserMark.category
               : builtinEntity?.category || 'person';
             const isPlace = category === 'place';
+            const isTerm = category === 'term';
             const domainMode: EntityDomainMode = liveUserMark
               ? normalizeDomainMode(liveUserMark.domainMode)
               : 'classic';
             const name = liveUserMark ? liveUserMark.name : builtinEntity?.name || '';
             const subLabel = liveUserMark
-              ? isPlace
+              ? isPlace || isTerm
                 ? liveUserMark.subLabel
                 : getPersonStatusNote(liveUserMark)
               : builtinEntity?.eraOrDates;
@@ -3058,10 +3104,33 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 )
               : '';
 
+            const experiences = liveUserMark?.experiences || [];
+            const relations = liveUserMark?.relations || [];
+            const placeChanges = liveUserMark?.placeChanges || [];
+            const placeAffiliations = liveUserMark?.placeAffiliations || [];
+            const hasStructuredSection =
+              (!isPlace && !isTerm && (experiences.length > 0 || relations.length > 0)) ||
+              (isPlace && (placeChanges.length > 0 || placeAffiliations.length > 0));
+
+            const findLinkedEntity = (targetName: string, preferredCat: EntityCategory) => {
+              const t = targetName.trim();
+              if (!t) return null;
+              const userMatch =
+                entityMarks.find(
+                  (m) => m.bookId === book.id && m.name.trim() === t && m.category === preferredCat
+                ) ||
+                entityMarks.find((m) => m.bookId === book.id && m.name.trim() === t) ||
+                entityMarks.find((m) => m.name.trim() === t);
+              if (userMatch) return { source: 'user' as const, mark: userMatch };
+              const builtinMatch = Object.values(book.entities).find((e) => e.name.trim() === t);
+              if (builtinMatch) return { source: 'builtin' as const, entity: builtinMatch };
+              return null;
+            };
+
             return (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="max-w-sm w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-4 space-y-3"
+                className={`${hasStructuredSection ? 'max-w-lg' : 'max-w-sm'} w-full max-h-[86vh] flex flex-col rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-4 gap-3`}
               >
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -3069,12 +3138,20 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
                         isPlace
                           ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400'
-                          : isUser
-                            ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          : isTerm
+                            ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400'
+                            : isUser
+                              ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      {isPlace ? <MapPin className="w-3.5 h-3.5" /> : <User className="w-3.5 h-3.5" />}
+                      {isPlace ? (
+                        <MapPin className="w-3.5 h-3.5" />
+                      ) : isTerm ? (
+                        <Tag className="w-3.5 h-3.5" />
+                      ) : (
+                        <User className="w-3.5 h-3.5" />
+                      )}
                     </span>
                     <div className="min-w-0">
                       <div className="text-[11px] font-medium flex flex-wrap items-center gap-1 text-slate-400 dark:text-slate-500">
@@ -3082,12 +3159,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                           className={
                             isPlace
                               ? 'text-orange-600 dark:text-orange-400'
-                              : isUser
-                                ? 'text-indigo-600 dark:text-indigo-400'
-                                : 'text-slate-500 dark:text-slate-400'
+                              : isTerm
+                                ? 'text-teal-600 dark:text-teal-400'
+                                : isUser
+                                  ? 'text-indigo-600 dark:text-indigo-400'
+                                  : 'text-slate-500 dark:text-slate-400'
                           }
                         >
-                          {isPlace ? '地点' : isUser ? '人物' : '典籍人物'}
+                          {isPlace ? '地点' : isTerm ? '专有名词' : isUser ? '人物' : '典籍人物'}
                         </span>
                         {isUser && (
                           <>
@@ -3123,7 +3202,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                           className={`text-xs font-medium mt-0.5 ${
                             isPlace
                               ? 'text-orange-700 dark:text-orange-400'
-                              : 'text-blue-600 dark:text-blue-400'
+                              : isTerm
+                                ? 'text-teal-700 dark:text-teal-400'
+                                : 'text-blue-600 dark:text-blue-400'
                           }`}
                         >
                           {role}
@@ -3140,7 +3221,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   </button>
                 </div>
 
-                {!isPlace && (birthText || deathText) && (
+                {!isPlace && !isTerm && (birthText || deathText) && (
                   <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 text-[11px] tabular-nums font-mono-num text-slate-700 dark:text-slate-200 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                     {calLabel && (
                       <span className="font-sans font-medium text-indigo-600 dark:text-indigo-400">
@@ -3152,19 +3233,182 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   </div>
                 )}
 
-                {bio ? (
-                  <div className="max-h-60 overflow-y-auto pr-1">
+                <div className="space-y-3 overflow-y-auto pr-1 min-h-0">
+                  {bio ? (
                     <MarkdownContent
                       content={bio}
                       size="sm"
                       className="text-slate-600 dark:text-slate-300"
                     />
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    {isPlace ? '暂无详细备注，可点击编辑或让 AI 考证。' : '暂无详细备注，可点击编辑或让 AI 考据。'}
-                  </p>
-                )}
+                  ) : !hasStructuredSection ? (
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      {isPlace || isTerm ? '暂无详细备注，可点击编辑或让 AI 考证。' : '暂无详细备注，可点击编辑或让 AI 考据。'}
+                    </p>
+                  ) : null}
+
+                  {/* Person: Experiences Table */}
+                  {!isPlace && !isTerm && experiences.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        人物经历表（{experiences.length}）
+                      </div>
+                      <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+                        <table className="w-full text-left border-collapse text-[11.5px]">
+                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400">
+                            <tr>
+                              <th className="py-1.5 px-2 font-medium whitespace-nowrap">时间</th>
+                              <th className="py-1.5 px-2 font-medium">经历</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {experiences.map((row, idx) => (
+                              <tr key={idx}>
+                                <td className="py-1.5 px-2 align-top text-slate-500 dark:text-slate-400 tabular-nums font-mono-num whitespace-nowrap">
+                                  <div>{row.time || '—'}</div>
+                                  {row.place && (
+                                    <div className="text-[10.5px] font-sans text-orange-600/80 dark:text-orange-400/80 mt-0.5">
+                                      {row.place}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-2 align-top text-slate-700 dark:text-slate-200 leading-relaxed">
+                                  {row.event || '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Person: Relations */}
+                  {!isPlace && !isTerm && relations.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        人物关系（{relations.length}）
+                      </div>
+                      <div className="space-y-1">
+                        {relations.map((rel, idx) => {
+                          const linked = findLinkedEntity(rel.target, 'person');
+                          return (
+                            <div
+                              key={idx}
+                              className="rounded-lg bg-slate-50/80 dark:bg-slate-800/50 px-2.5 py-1.5 text-[11.5px] flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+                            >
+                              {rel.type && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 text-[10.5px] font-medium shrink-0">
+                                  {rel.type}
+                                </span>
+                              )}
+                              {linked ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewedEntity(linked)}
+                                  className="font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
+                                >
+                                  {rel.target}
+                                </button>
+                              ) : (
+                                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                  {rel.target || '—'}
+                                </span>
+                              )}
+                              {rel.note && (
+                                <span className="text-slate-500 dark:text-slate-400 leading-snug">
+                                  {rel.note}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Place: Affiliations */}
+                  {isPlace && placeAffiliations.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        隶属关系（{placeAffiliations.length}）
+                      </div>
+                      <div className="space-y-1">
+                        {placeAffiliations.map((aff, idx) => {
+                          const linked = findLinkedEntity(aff.parent, 'place');
+                          return (
+                            <div
+                              key={idx}
+                              className="rounded-lg bg-slate-50/80 dark:bg-slate-800/50 px-2.5 py-1.5 text-[11.5px] flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+                            >
+                              <span className="text-[10.5px] text-orange-600 dark:text-orange-400 font-medium shrink-0">
+                                隶属
+                              </span>
+                              {linked ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewedEntity(linked)}
+                                  className="font-semibold text-orange-700 dark:text-orange-300 hover:underline"
+                                >
+                                  {aff.parent}
+                                </button>
+                              ) : (
+                                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                  {aff.parent || '—'}
+                                </span>
+                              )}
+                              {aff.period && (
+                                <span className="text-[10.5px] text-slate-400 tabular-nums font-mono-num">
+                                  {aff.period}
+                                </span>
+                              )}
+                              {aff.note && (
+                                <span className="text-slate-500 dark:text-slate-400 leading-snug">
+                                  {aff.note}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Place: Historical Changes Table */}
+                  {isPlace && placeChanges.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        地点变迁表（{placeChanges.length}）
+                      </div>
+                      <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+                        <table className="w-full text-left border-collapse text-[11.5px]">
+                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400">
+                            <tr>
+                              <th className="py-1.5 px-2 font-medium whitespace-nowrap">时期</th>
+                              <th className="py-1.5 px-2 font-medium">变迁</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {placeChanges.map((row, idx) => (
+                              <tr key={idx}>
+                                <td className="py-1.5 px-2 align-top text-slate-500 dark:text-slate-400 tabular-nums font-mono-num whitespace-nowrap">
+                                  <div>{row.time || '—'}</div>
+                                  {row.nameOrStatus && (
+                                    <div className="text-[10.5px] font-sans text-orange-600/85 dark:text-orange-400/85 mt-0.5">
+                                      {row.nameOrStatus}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-2 align-top text-slate-700 dark:text-slate-200 leading-relaxed">
+                                  {row.event || '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                   {liveUserMark ? (
@@ -3253,7 +3497,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       onAskAiForPassage(
                         isPlace
                           ? `请结合《${book.title}·${chapter.chapterTitle}》背景，考证地点「${name}」的设定/地望与相关剧情或沿革。`
-                          : `请结合《${book.title}·${chapter.chapterTitle}》背景，深度介绍「${name}」的生平设定、人物关系与作用。`,
+                          : isTerm
+                            ? `请结合《${book.title}·${chapter.chapterTitle}》背景，考证专有名词「${name}」的释义、渊源与相关设定。`
+                            : `请结合《${book.title}·${chapter.chapterTitle}》背景，深度介绍「${name}」的生平设定、人物关系与作用。`,
                         'glossary',
                         undefined,
                         targetParaId ? { paragraphId: targetParaId, quote: name } : undefined
@@ -3262,11 +3508,13 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                     className={`px-3 py-1.5 rounded-lg text-white text-xs font-medium flex items-center gap-1 transition-colors ${
                       isPlace
                         ? 'bg-orange-600 hover:bg-orange-700'
-                        : 'bg-blue-600 hover:bg-blue-700'
+                        : isTerm
+                          ? 'bg-teal-600 hover:bg-teal-700'
+                          : 'bg-blue-600 hover:bg-blue-700'
                     }`}
                   >
                     <Sparkles className="w-3 h-3" />
-                    <span>{isPlace ? 'AI 考证' : 'AI 考据'}</span>
+                    <span>{isPlace || isTerm ? 'AI 考证' : 'AI 考据'}</span>
                   </button>
                 </div>
               </div>
@@ -3288,6 +3536,28 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
             ? chapter.paragraphs.find((p) => p.id === entityComposer.paragraphId)?.originalText || ''
             : ''
         }
+        personSuggestions={Array.from(
+          new Set([
+            ...entityMarks
+              .filter((m) => m.bookId === book.id && m.category === 'person')
+              .map((m) => m.name.trim()),
+            ...Object.values(book.entities)
+              .filter((e) => (e.category || 'person') === 'person')
+              .map((e) => e.name.trim()),
+            ...entityMarks.filter((m) => m.category === 'person').map((m) => m.name.trim()),
+          ])
+        ).filter(Boolean)}
+        placeSuggestions={Array.from(
+          new Set([
+            ...entityMarks
+              .filter((m) => m.bookId === book.id && m.category === 'place')
+              .map((m) => m.name.trim()),
+            ...Object.values(book.entities)
+              .filter((e) => e.category === 'place')
+              .map((e) => e.name.trim()),
+            ...entityMarks.filter((m) => m.category === 'place').map((m) => m.name.trim()),
+          ])
+        ).filter(Boolean)}
       />
 
       {/* Annotation Composer Modal */}
