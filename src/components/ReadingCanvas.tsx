@@ -389,6 +389,67 @@ function isChapterHeadingParagraph(
   return false;
 }
 
+const BARE_CHAPTER_HEADING_RE =
+  /^(?:第\s*[零一二三四五六七八九十百千万两〇0-9]+\s*[章回卷节篇话幕集部]|卷\s*[零一二三四五六七八九十百千万0-9]+|(?:序章|序言|引言|引子|楔子|间章|幕间|终章|尾声|番外|外传|后记|附录)|(?:Chapter|Part|Book|Volume|Section)\s*\d+)$/i;
+
+type HeadingParaRole = 'none' | 'heading' | 'subheading';
+
+function getHeadingParagraphRole(
+  chapter: ChapterData,
+  paraIdx: number,
+  inContentsPage = false
+): HeadingParaRole {
+  const p = chapter.paragraphs[paraIdx];
+  if (!p || inContentsPage || p.linkTarget) return 'none';
+  if (isChapterHeadingParagraph(p, paraIdx, chapter, inContentsPage)) {
+    return 'heading';
+  }
+
+  const t = (p.originalText || '').trim();
+  if (!t || t.length > 48 || /[。！？；;]/.test(t)) return 'none';
+
+  // Find the immediately preceding non-empty text paragraph
+  let prevIdx = paraIdx - 1;
+  while (prevIdx >= 0) {
+    const prevText = (chapter.paragraphs[prevIdx]?.originalText || '').trim();
+    if (prevText) break;
+    prevIdx--;
+  }
+  if (prevIdx < 0) return 'none';
+
+  const prevPara = chapter.paragraphs[prevIdx];
+  const prevText = (prevPara.originalText || '').trim();
+  if (
+    !isChapterHeadingParagraph(prevPara, prevIdx, chapter, inContentsPage) ||
+    !BARE_CHAPTER_HEADING_RE.test(prevText)
+  ) {
+    return 'none';
+  }
+
+  const baseChapterTitle = (chapter.chapterTitle || '')
+    .trim()
+    .replace(/\s*[（(]\d+\/\d+[）)]\s*$/, '')
+    .trim();
+  const normChapter = normalizeMatchTitle(baseChapterTitle);
+  const normPrev = normalizeMatchTitle(prevText);
+  const normCurr = normalizeMatchTitle(t);
+
+  if (
+    normChapter &&
+    normCurr &&
+    (normPrev + normCurr === normChapter ||
+      (paraIdx <= 6 && normChapter.startsWith(normPrev) && normChapter.endsWith(normCurr)))
+  ) {
+    return 'subheading';
+  }
+
+  if (paraIdx <= 5 && t.length <= 28 && !/[，,]/.test(t)) {
+    return 'subheading';
+  }
+
+  return 'none';
+}
+
 function renderHighlightedString(
   text: string,
   highlights: { quote: string; color: HighlightColor; id: string; isAi?: boolean }[],
@@ -2050,7 +2111,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               <span className="text-slate-300 dark:text-slate-600">/</span>
               <span className="truncate">{chapter.volumeTitle}</span>
               <span className="text-slate-300 dark:text-slate-600">/</span>
-              <span className="text-blue-600 dark:text-blue-400 font-medium truncate">
+              <span
+                title={chapter.chapterTitle}
+                className="text-blue-600 dark:text-blue-400 font-medium truncate"
+              >
                 {chapter.chapterTitle}
               </span>
             </div>
@@ -2518,7 +2582,12 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         {/* Unified Paragraph-Paired Rows — each paragraph dynamically grows to match its fanned annotation stack */}
         <div className={chapterHasTranslations && prefs.showTranslation ? 'space-y-3' : 'space-y-2.5'}>
           {chapter.paragraphs.map((p, pIdx) => {
-            const isHeadingPara = isChapterHeadingParagraph(p, pIdx, chapter, isContentsView);
+            const headingRole = getHeadingParagraphRole(chapter, pIdx, isContentsView);
+            const isHeadingPara = headingRole === 'heading';
+            const isSubHeadingPara = headingRole === 'subheading';
+            const hasAttachedSubHeading =
+              isHeadingPara &&
+              getHeadingParagraphRole(chapter, pIdx + 1, isContentsView) === 'subheading';
             const paraAnnotations = annotationsByPara[p.id] || [];
             const paraEntityMarks = entityMarksByPara[p.id] || [];
             const bookmark = bookmarksByPara[p.id];
@@ -2671,7 +2740,15 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               <article
                 key={p.id}
                 id={`para-${p.id}`}
-                className={`group relative ${hasSideNotes ? 'pt-1.5 pb-3' : 'py-1.5'} transition-colors`}
+                className={`group relative ${
+                  isSubHeadingPara
+                    ? `!mt-0 pt-0 ${hasSideNotes ? 'pb-3' : 'pb-1.5'}`
+                    : hasAttachedSubHeading
+                      ? 'pt-1.5 pb-0'
+                      : hasSideNotes
+                        ? 'pt-1.5 pb-3'
+                        : 'py-1.5'
+                } transition-colors`}
               >
                 {/* Floating Hover Micro-Toolbar (zero vertical layout space, keeps all paragraphs uniform) */}
                 <div
@@ -2836,10 +2913,14 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                       <p
                         className={`relative whitespace-pre-wrap ${
                           isHeadingPara
-                            ? `${headingFontSizeClass} font-bold text-slate-950 dark:text-white tracking-wide mt-2 mb-1 pl-3 border-l-[3px] border-blue-600/85 dark:border-blue-400/85 py-0.5`
-                            : /^[　\u3000]{2}/.test(p.originalText)
-                              ? ''
-                              : 'indent-[2em]'
+                            ? `${headingFontSizeClass} font-bold text-slate-950 dark:text-white tracking-wide mt-2 ${
+                                hasAttachedSubHeading ? 'mb-0' : 'mb-1'
+                              } pl-3 border-l-[3px] border-blue-600/85 dark:border-blue-400/85 py-0.5`
+                            : isSubHeadingPara
+                              ? `${headingFontSizeClass} font-bold text-slate-900 dark:text-slate-100 tracking-wide mt-0 mb-1 pl-3 border-l-[3px] border-blue-600/85 dark:border-blue-400/85 pb-0.5`
+                              : /^[　\u3000]{2}/.test(p.originalText)
+                                ? ''
+                                : 'indent-[2em]'
                         }`}
                       >
                         {isStarred && (

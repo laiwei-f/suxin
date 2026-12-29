@@ -264,16 +264,17 @@ export const TocSidebar: React.FC<TocSidebarProps> = ({
       <button
         key={ch.id}
         type="button"
+        title={labelOverride ?? ch.chapterTitle}
         onClick={() => onSelectChapter(activeBook.id, ch.id)}
-        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs transition-colors text-left ${
+        className={`w-full flex items-start justify-between gap-2 px-2.5 py-2 rounded-xl text-xs transition-colors text-left ${
           isActive
             ? 'bg-[#EEF4FF] dark:bg-blue-950/60 text-[#1D4ED8] dark:text-blue-300 font-semibold'
             : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
         }`}
       >
-        <span className="truncate">{labelOverride ?? ch.chapterTitle}</span>
+        <span className="min-w-0 leading-snug break-words">{labelOverride ?? ch.chapterTitle}</span>
         {noteCount > 0 && (
-          <span className="text-[11px] font-mono-num text-[#3B82F6] dark:text-blue-400 shrink-0">
+          <span className="text-[11px] font-mono-num text-[#3B82F6] dark:text-blue-400 shrink-0 leading-snug">
             {noteCount}
           </span>
         )}
