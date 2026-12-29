@@ -297,11 +297,14 @@ export function useReaderStore() {
     const uid = user?.uid;
     if (!authReady) return;
 
+    let cancelled = false;
+
     if (!uid) {
       if (isTauriRuntime()) {
         (async () => {
           try {
             const dir = await getDesktopDataDir();
+            if (cancelled) return;
             setDesktopDataDir(dir);
 
             const [diskAnn, diskBm, diskEnt, diskTr, diskAi, diskPrefs, diskFp] = await Promise.all([
@@ -314,6 +317,7 @@ export function useReaderStore() {
               readDesktopJsonOptional<BookFingerprintEntry[]>('book_fingerprints.json'),
             ]);
 
+            if (cancelled) return;
             if (Array.isArray(diskAnn)) {
               setAnnotations(diskAnn);
             } else {
@@ -387,14 +391,17 @@ export function useReaderStore() {
                 books = await loadDesktopBooks();
               }
             }
+            if (cancelled) return;
             setCustomBooks(books);
             const cSize = await getDesktopCacheSizeBytes();
-            setCacheSizeBytes(cSize);
+            if (!cancelled) setCacheSizeBytes(cSize);
           } finally {
-            setDesktopReady(true);
+            if (!cancelled) setDesktopReady(true);
           }
         })();
-        return;
+        return () => {
+          cancelled = true;
+        };
       }
 
       setAnnotations(readLocal<AnnotationItem[]>(LS_KEYS.annotations, DEFAULT_STARTER_ANNOTATIONS));
@@ -402,8 +409,12 @@ export function useReaderStore() {
       setEntityMarks(readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, []));
       setParagraphTranslations(readLocal<UserParagraphTranslation[]>(LS_KEYS.translations, []));
       setAiHistory(readLocal<AiHistoryEntry[]>(LS_KEYS.aiHistory, []));
-      loadLocalCustomBooks().then((loaded) => setCustomBooks(loaded));
-      return;
+      loadLocalCustomBooks().then((loaded) => {
+        if (!cancelled) setCustomBooks(loaded);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
 
     const annQ = query(collection(db, 'annotations'), where('ownerId', '==', uid), limit(150));
@@ -619,7 +630,10 @@ export function useReaderStore() {
             coverTone: 'teal',
           });
         }
-        const localSaved = await loadLocalCustomBooks();
+        const localSaved = isTauriRuntime()
+          ? await loadDesktopBooks()
+          : await loadLocalCustomBooks();
+        if (cancelled) return;
         const localById = new Map(localSaved.map((b) => [b.id, b]));
         const seenIds = new Set<string>();
 
@@ -628,7 +642,7 @@ export function useReaderStore() {
           const localMatch = localById.get(b.id);
           if (!localMatch) return b;
 
-          // If IndexedDB holds more chapters (e.g. >200 chapters novel) or richer paragraphs/images, preserve all of them
+          // If local storage holds more chapters (e.g. >200 chapters novel) or richer paragraphs/images, preserve all of them
           const cloudById = new Map(b.chapters.map((c) => [c.id, c]));
           const baseChapters =
             localMatch.chapters.length >= b.chapters.length ? localMatch.chapters : b.chapters;
@@ -644,11 +658,15 @@ export function useReaderStore() {
                 const cCh = cloudById.get(ch.id);
                 const sourceCh =
                   lCh && (!cCh || lCh.paragraphs.length >= cCh.paragraphs.length) ? lCh : cCh || ch;
+                const localParaById =
+                  lCh && lCh !== sourceCh
+                    ? new Map(lCh.paragraphs.map((lp) => [lp.id, lp]))
+                    : null;
                 return {
                   ...sourceCh,
-                  paragraphs: sourceCh.paragraphs.map((p, idx) => ({
+                  paragraphs: sourceCh.paragraphs.map((p) => ({
                     ...p,
-                    images: lCh?.paragraphs[idx]?.images || p.images,
+                    images: localParaById?.get(p.id)?.images || p.images,
                   })),
                 };
               })
@@ -662,15 +680,19 @@ export function useReaderStore() {
           }
         }
 
-        setCustomBooks(merged);
+        if (!cancelled) setCustomBooks(merged);
       } catch (err) {
-        const localSaved = await loadLocalCustomBooks();
-        if (localSaved.length > 0) setCustomBooks(localSaved);
-        handleFirestoreError(err, OperationType.LIST, 'customBooks');
+        if (cancelled) return;
+        const localSaved = isTauriRuntime()
+          ? await loadDesktopBooks()
+          : await loadLocalCustomBooks();
+        if (!cancelled && localSaved.length > 0) setCustomBooks(localSaved);
+        if (!cancelled) handleFirestoreError(err, OperationType.LIST, 'customBooks');
       }
     })();
 
     return () => {
+      cancelled = true;
       unsubAnn();
       unsubBm();
       unsubAi();
@@ -1472,7 +1494,7 @@ export function useReaderStore() {
       };
 
       if (!user?.uid) {
-        setCustomBooks((prev) => [newBook, ...prev]);
+        setCustomBooks((prev) => [newBook, ...prev.filter((b) => b.id !== bookId)]);
         notifyRecoveredIfAny();
         return { bookId, chapterId: firstChapterId };
       }
@@ -1536,13 +1558,13 @@ export function useReaderStore() {
             ? `已完整导入全书 ${formattedChapters.length} 节至本地书库（云端同步前 200 节）`
             : undefined
         );
-        setCustomBooks((prev) => [newBook, ...prev]);
+        setCustomBooks((prev) => [newBook, ...prev.filter((b) => b.id !== bookId)]);
         return { bookId, chapterId: firstChapterId };
       } catch (err) {
         // Local IndexedDB copy is already safely stored; keep book usable locally even if cloud write fails
         console.warn('Cloud sync partial/failed for custom book:', bookPath, err);
         notifyRecoveredIfAny('全书已完整保存至本地书库，云端同步未全部完成');
-        setCustomBooks((prev) => [newBook, ...prev]);
+        setCustomBooks((prev) => [newBook, ...prev.filter((b) => b.id !== bookId)]);
         return { bookId, chapterId: firstChapterId };
       }
     },
@@ -1596,18 +1618,7 @@ export function useReaderStore() {
           chapterCount: target.chapters.length,
           updatedAt: Date.now(),
         };
-        setBookFingerprints((prev) => {
-          const next = upsertFingerprintEntry(prev, entry);
-          try {
-            localStorage.setItem(LS_KEYS.bookFingerprints, JSON.stringify(next));
-          } catch {
-            // ignore
-          }
-          if (isTauriRuntime()) {
-            void writeDesktopJson('book_fingerprints.json', next);
-          }
-          return next;
-        });
+        setBookFingerprints((prev) => upsertFingerprintEntry(prev, entry));
 
         const counts = buildRecordCountsByBookId({
           annotations,

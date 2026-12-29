@@ -37,6 +37,24 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+function parseJsonFromModelText(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(unfenced) as Record<string, unknown>;
+  } catch {
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(unfenced.slice(start, end + 1)) as Record<string, unknown>;
+    }
+    throw new Error('模型返回的 JSON 格式无法解析，请稍后重试。');
+  }
+}
+
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -210,7 +228,7 @@ app.post('/api/ai/import-parse', async (req, res) => {
       return res.status(502).json({ error: '未能解析导入文本。' });
     }
 
-    const parsed = JSON.parse(jsonStr);
+    const parsed = parseJsonFromModelText(jsonStr);
     return res.json(parsed);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : '智能分段失败';
@@ -356,7 +374,7 @@ app.post('/api/ai/entity-fill', async (req, res) => {
       return res.status(502).json({ error: '未能生成词条释义。' });
     }
 
-    const parsed = JSON.parse(jsonStr);
+    const parsed = parseJsonFromModelText(jsonStr);
     return res.json(parsed);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : '词条考据失败';

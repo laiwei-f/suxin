@@ -21,7 +21,7 @@ const CHUNK_SIZE = 100;
 const SEARCH_RESULT_LIMIT = 150;
 
 const VOLUME_HEADING_RE =
-  /^(?:第\s*[一二三四五六七八九十百千零〇\d]+\s*[卷部册辑]|卷\s*[一二三四五六七八九十百千零〇\d上中下前后]|(?:序卷|终卷|正文卷|外传卷?|番外卷?|前传)(?:[\s·:：—\-]|$))/;
+  /^(?:第\s*[一二三四五六七八九十百千零〇\d]+\s*[卷部册辑]|卷\s*[一二三四五六七八九十百千零〇\d上中下前后]|序卷|终卷|正文卷|外传卷?|番外卷?|前传)(?:[\s·:：—\-（(「『【]|$)/;
 
 const CHAPTER_NUM_RE = /^第\s*(\d+)\s*章/;
 
@@ -55,7 +55,7 @@ function buildChapterChunks(parentKey: string, chapters: ChapterData[]): Chapter
     }
 
     const label =
-      firstNum !== null && lastNum !== null
+      firstNum !== null && lastNum !== null && Number(lastNum) >= Number(firstNum)
         ? firstNum === lastNum
           ? `第 ${firstNum} 章`
           : `第 ${firstNum}–${lastNum} 章`
@@ -220,7 +220,8 @@ export const TocSidebar: React.FC<TocSidebarProps> = ({
       tree.length === 1 &&
       tree[0].sections.length === 1 &&
       (tree[0].volumeTitle === '正文卷' ||
-        tree[0].sections[0].sectionTitle === activeBook.title);
+        tree[0].sections[0].sectionTitle === activeBook.title ||
+        tree[0].sections[0].sectionTitle === activeBook.title.slice(0, 100));
 
     if (isSingleFlatWrapper) {
       const sec = tree[0].sections[0];

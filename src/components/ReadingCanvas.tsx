@@ -1101,6 +1101,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   const scrollCaptureTimerRef = useRef<number | null>(null);
   const cancelRestoreRef = useRef<(() => void) | null>(null);
   const scrollKey = `${book.id}::${chapter.id}`;
+  const activeScrollKeyRef = useRef(scrollKey);
+  activeScrollKeyRef.current = scrollKey;
   const hasExplicitJumpTarget = Boolean(
     focusedParagraphId || focusedAnnotationId || focusedEntityTarget
   );
@@ -1322,8 +1324,16 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         window.clearTimeout(scrollCaptureTimerRef.current);
         scrollCaptureTimerRef.current = null;
       }
-      if (containerRef.current && !isRestoringScrollRef.current) {
+      // Only capture from the live container if its DOM still belongs to this scrollKey
+      // (avoids overwriting Chapter A's saved anchor with Chapter B's paragraphs on switch)
+      if (
+        containerRef.current &&
+        containerRef.current.dataset.scrollKey === scrollKey &&
+        !isRestoringScrollRef.current
+      ) {
         setSavedScrollAnchor(scrollKey, captureScrollAnchor(containerRef.current));
+        flushScrollMemoryNow();
+      } else {
         flushScrollMemoryNow();
       }
       isRestoringScrollRef.current = false;
@@ -2191,16 +2201,22 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       {/* Main Scrollable Reading Canvas */}
       <div
         ref={containerRef}
+        data-scroll-key={scrollKey}
         onScroll={(e) => {
           if (isRestoringScrollRef.current) return;
           const target = e.currentTarget;
+          const capturedKey = scrollKey;
           if (scrollCaptureTimerRef.current !== null) {
             window.clearTimeout(scrollCaptureTimerRef.current);
           }
           scrollCaptureTimerRef.current = window.setTimeout(() => {
             scrollCaptureTimerRef.current = null;
-            if (!isRestoringScrollRef.current) {
-              setSavedScrollAnchor(scrollKey, captureScrollAnchor(target));
+            if (
+              !isRestoringScrollRef.current &&
+              activeScrollKeyRef.current === capturedKey &&
+              target.dataset.scrollKey === capturedKey
+            ) {
+              setSavedScrollAnchor(capturedKey, captureScrollAnchor(target));
             }
           }, 140);
         }}
@@ -2580,14 +2596,28 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
         )}
 
         {/* Unified Paragraph-Paired Rows — each paragraph dynamically grows to match its fanned annotation stack */}
-        <div className={chapterHasTranslations && prefs.showTranslation ? 'space-y-3' : 'space-y-2.5'}>
+        <div>
           {chapter.paragraphs.map((p, pIdx) => {
             const headingRole = getHeadingParagraphRole(chapter, pIdx, isContentsView);
             const isHeadingPara = headingRole === 'heading';
             const isSubHeadingPara = headingRole === 'subheading';
+            let nextNonEmptyIdx = pIdx + 1;
+            while (nextNonEmptyIdx < chapter.paragraphs.length) {
+              if ((chapter.paragraphs[nextNonEmptyIdx]?.originalText || '').trim()) break;
+              nextNonEmptyIdx++;
+            }
             const hasAttachedSubHeading =
               isHeadingPara &&
-              getHeadingParagraphRole(chapter, pIdx + 1, isContentsView) === 'subheading';
+              nextNonEmptyIdx < chapter.paragraphs.length &&
+              getHeadingParagraphRole(chapter, nextNonEmptyIdx, isContentsView) === 'subheading';
+            const isLastPara = pIdx === chapter.paragraphs.length - 1;
+            const rowGapClass = isLastPara
+              ? 'mb-0'
+              : hasAttachedSubHeading
+                ? 'mb-0'
+                : chapterHasTranslations && prefs.showTranslation
+                  ? 'mb-3'
+                  : 'mb-2.5';
             const paraAnnotations = annotationsByPara[p.id] || [];
             const paraEntityMarks = entityMarksByPara[p.id] || [];
             const bookmark = bookmarksByPara[p.id];
@@ -2740,9 +2770,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
               <article
                 key={p.id}
                 id={`para-${p.id}`}
-                className={`group relative ${
+                className={`group relative ${rowGapClass} ${
                   isSubHeadingPara
-                    ? `!mt-0 pt-0 ${hasSideNotes ? 'pb-3' : 'pb-1.5'}`
+                    ? `mt-0 pt-0 ${hasSideNotes ? 'pb-3' : 'pb-1.5'}`
                     : hasAttachedSubHeading
                       ? 'pt-1.5 pb-0'
                       : hasSideNotes
@@ -2914,10 +2944,10 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                         className={`relative whitespace-pre-wrap ${
                           isHeadingPara
                             ? `${headingFontSizeClass} font-bold text-slate-950 dark:text-white tracking-wide mt-2 ${
-                                hasAttachedSubHeading ? 'mb-0' : 'mb-1'
-                              } pl-3 border-l-[3px] border-blue-600/85 dark:border-blue-400/85 py-0.5`
+                                hasAttachedSubHeading ? 'mb-0 pt-0.5 pb-1' : 'mb-1 py-0.5'
+                              } pl-3 border-l-[3px] border-blue-600/85 dark:border-blue-400/85`
                             : isSubHeadingPara
-                              ? `${headingFontSizeClass} font-bold text-slate-900 dark:text-slate-100 tracking-wide mt-0 mb-1 pl-3 border-l-[3px] border-blue-600/85 dark:border-blue-400/85 pb-0.5`
+                              ? `${headingFontSizeClass} font-bold text-slate-900 dark:text-slate-100 tracking-wide mt-0 mb-1 pt-0 pb-0.5 pl-3 border-l-[3px] border-blue-600/85 dark:border-blue-400/85`
                               : /^[　\u3000]{2}/.test(p.originalText)
                                 ? ''
                                 : 'indent-[2em]'
