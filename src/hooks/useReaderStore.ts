@@ -80,6 +80,11 @@ import {
   resolveReimportMatch,
   upsertFingerprintEntry,
 } from '../lib/bookIdentity';
+import {
+  DESKTOP_READING_STATE_FILE,
+  exportReadingStateSnapshot,
+  hydrateReadingProgressFromDesktop,
+} from '../lib/readingProgress';
 
 const LS_KEYS = {
   annotations: 'suxin_annotations_v1',
@@ -132,6 +137,13 @@ export function useReaderStore() {
   const [desktopReady, setDesktopReady] = useState(!isTauriRuntime());
   const [desktopDataDir, setDesktopDataDir] = useState<string | null>(null);
   const [cacheSizeBytes, setCacheSizeBytes] = useState<number>(0);
+  const [booksLoaded, setBooksLoaded] = useState(false);
+  const [readingHydrationVersion, setReadingHydrationVersion] = useState(0);
+  const [hydratedReadingPosition, setHydratedReadingPosition] = useState<{
+    lastBookId: string;
+    lastChapterId: string;
+    mindMapBookId: string;
+  } | null>(null);
 
   const [annotations, setAnnotations] = useState<AnnotationItem[]>(() =>
     readLocal<AnnotationItem[]>(LS_KEYS.annotations, DEFAULT_STARTER_ANNOTATIONS)
@@ -155,6 +167,28 @@ export function useReaderStore() {
   const [prefs, setPrefs] = useState<ReaderPreferences>(() =>
     readLocal<ReaderPreferences>(LS_KEYS.prefs, DEFAULT_PREFS)
   );
+
+  // Hydrate portable desktop reading state (last book, chapter, scroll anchors) immediately on launch
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    hydrateReadingProgressFromDesktop().then((res) => {
+      if (cancelled) return;
+      if (res.positionUpdated) {
+        setHydratedReadingPosition({
+          lastBookId: res.state.lastBookId,
+          lastChapterId: res.state.lastChapterId,
+          mindMapBookId: res.state.mindMapBookId,
+        });
+      }
+      if (res.scrollUpdated || res.positionUpdated) {
+        setReadingHydrationVersion((v) => v + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Sync dark class to <html>
   useEffect(() => {
@@ -396,7 +430,10 @@ export function useReaderStore() {
             const cSize = await getDesktopCacheSizeBytes();
             if (!cancelled) setCacheSizeBytes(cSize);
           } finally {
-            if (!cancelled) setDesktopReady(true);
+            if (!cancelled) {
+              setBooksLoaded(true);
+              setDesktopReady(true);
+            }
           }
         })();
         return () => {
@@ -409,9 +446,13 @@ export function useReaderStore() {
       setEntityMarks(readLocal<UserEntityMark[]>(LS_KEYS.entityMarks, []));
       setParagraphTranslations(readLocal<UserParagraphTranslation[]>(LS_KEYS.translations, []));
       setAiHistory(readLocal<AiHistoryEntry[]>(LS_KEYS.aiHistory, []));
-      loadLocalCustomBooks().then((loaded) => {
-        if (!cancelled) setCustomBooks(loaded);
-      });
+      loadLocalCustomBooks()
+        .then((loaded) => {
+          if (!cancelled) setCustomBooks(loaded);
+        })
+        .finally(() => {
+          if (!cancelled) setBooksLoaded(true);
+        });
       return () => {
         cancelled = true;
       };
@@ -680,13 +721,17 @@ export function useReaderStore() {
           }
         }
 
-        if (!cancelled) setCustomBooks(merged);
+        if (!cancelled) {
+          setCustomBooks(merged);
+          setBooksLoaded(true);
+        }
       } catch (err) {
         if (cancelled) return;
         const localSaved = isTauriRuntime()
           ? await loadDesktopBooks()
           : await loadLocalCustomBooks();
         if (!cancelled && localSaved.length > 0) setCustomBooks(localSaved);
+        if (!cancelled) setBooksLoaded(true);
         if (!cancelled) handleFirestoreError(err, OperationType.LIST, 'customBooks');
       }
     })();
@@ -1729,6 +1774,7 @@ export function useReaderStore() {
         await Promise.all([
           writeDesktopJson('prefs.json', prefs),
           writeDesktopJson('book_fingerprints.json', bookFingerprints),
+          writeDesktopJson(DESKTOP_READING_STATE_FILE, exportReadingStateSnapshot()),
           !user ? writeDesktopJson('annotations.json', annotations) : Promise.resolve(),
           !user ? writeDesktopJson('bookmarks.json', bookmarks) : Promise.resolve(),
           !user ? writeDesktopJson('entity_marks.json', entityMarks) : Promise.resolve(),
@@ -1787,6 +1833,9 @@ export function useReaderStore() {
     syncNotice,
     desktopDataDir,
     cacheSizeBytes,
+    booksLoaded,
+    readingHydrationVersion,
+    hydratedReadingPosition,
     refreshCacheSize,
     clearReaderCache,
     handleLogin,

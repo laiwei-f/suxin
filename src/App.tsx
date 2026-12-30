@@ -21,14 +21,24 @@ import {
   stripAiQuotePrefix,
 } from './lib/annotationAnchor';
 import { isTauriRuntime, postAiJson } from './lib/apiClient';
+import {
+  readLocalReadingState,
+  updateSavedReadingPosition,
+} from './lib/readingProgress';
 import { ActiveTab, AiMode, EntityCategory } from './types/reader';
 
 function ReaderWorkspace() {
   const store = useReaderStore();
+  const initialReadingStateRef = useRef(readLocalReadingState());
+  const userChangedPositionRef = useRef(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('reader');
-  const [currentBookId, setCurrentBookId] = useState<string>('zizhi-tongjian');
-  const [currentChapterId, setCurrentChapterId] = useState<string>('zhou-weili-23');
+  const [currentBookId, setCurrentBookId] = useState<string>(
+    initialReadingStateRef.current.lastBookId
+  );
+  const [currentChapterId, setCurrentChapterId] = useState<string>(
+    initialReadingStateRef.current.lastChapterId
+  );
   const [focusedParagraphId, setFocusedParagraphId] = useState<string | null>(null);
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
   const [focusedEntityTarget, setFocusedEntityTarget] = useState<{
@@ -36,7 +46,9 @@ function ReaderWorkspace() {
     name: string;
     category: EntityCategory;
   } | null>(null);
-  const [mindMapBookId, setMindMapBookId] = useState<string>('zizhi-tongjian');
+  const [mindMapBookId, setMindMapBookId] = useState<string>(
+    initialReadingStateRef.current.mindMapBookId
+  );
 
   const [tocOpen, setTocOpen] = useState(true);
   const [assistantOpen, setAssistantOpen] = useState(true);
@@ -84,6 +96,21 @@ function ReaderWorkspace() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Apply desktop portable reading position once hydrated (unless user already navigated)
+  useEffect(() => {
+    const pos = store.hydratedReadingPosition;
+    if (!pos || userChangedPositionRef.current) return;
+    setCurrentBookId(pos.lastBookId);
+    setCurrentChapterId(pos.lastChapterId);
+    setMindMapBookId(pos.mindMapBookId);
+  }, [store.hydratedReadingPosition]);
+
+  const savedBookPresent = useMemo(
+    () => store.allBooks.some((b) => b.id === currentBookId),
+    [store.allBooks, currentBookId]
+  );
+  const waitingForSavedBook = !store.booksLoaded && !savedBookPresent;
+
   const currentBook = useMemo(
     () => store.allBooks.find((b) => b.id === currentBookId) || store.allBooks[0],
     [store.allBooks, currentBookId]
@@ -113,9 +140,11 @@ function ReaderWorkspace() {
   }, [store.allBooks, store.entityMarks.length]);
 
   const handleSelectChapter = useCallback((bookId: string, chapterId: string) => {
+    userChangedPositionRef.current = true;
     setCurrentBookId(bookId);
     setCurrentChapterId(chapterId);
     setMindMapBookId(bookId);
+    updateSavedReadingPosition({ bookId, chapterId, mindMapBookId: bookId });
     setFocusedParagraphId(null);
     setFocusedAnnotationId(null);
     setFocusedEntityTarget(null);
@@ -132,9 +161,11 @@ function ReaderWorkspace() {
       annotationId?: string,
       entityTarget?: { id: string; name: string; category: EntityCategory }
     ) => {
+      userChangedPositionRef.current = true;
       setCurrentBookId(bookId);
       setCurrentChapterId(chapterId);
       setMindMapBookId(bookId);
+      updateSavedReadingPosition({ bookId, chapterId, mindMapBookId: bookId });
       setFocusedParagraphId(paragraphId);
       setFocusedAnnotationId(annotationId || null);
       setFocusedEntityTarget(entityTarget || null);
@@ -143,8 +174,14 @@ function ReaderWorkspace() {
     []
   );
 
+  const handleChangeMindMapBookId = useCallback((bookId: string) => {
+    setMindMapBookId(bookId);
+    updateSavedReadingPosition({ mindMapBookId: bookId });
+  }, []);
+
   const handleOpenMindMapForBook = useCallback((bookId: string) => {
     setMindMapBookId(bookId);
+    updateSavedReadingPosition({ mindMapBookId: bookId });
     setActiveTab('mindmap');
   }, []);
 
@@ -497,7 +534,11 @@ function ReaderWorkspace() {
       )}
 
       {/* Main Content Area */}
-      {activeTab === 'reader' && currentBook && currentChapter ? (
+      {activeTab === 'reader' && waitingForSavedBook ? (
+        <main className="flex-1 min-h-0 flex items-center justify-center text-sm text-slate-400">
+          正在恢复上次阅读的书目与进度…
+        </main>
+      ) : activeTab === 'reader' && currentBook && currentChapter ? (
         <main className="flex-1 min-h-0 p-2.5 lg:p-3.5 pb-16 md:pb-3.5 flex gap-3 overflow-hidden">
           {tocOpen && (
             <div className="hidden lg:block h-full">
@@ -517,6 +558,7 @@ function ReaderWorkspace() {
             chapter={currentChapter}
             prefs={store.prefs}
             onUpdatePrefs={store.updatePreferences}
+            scrollHydrationVersion={store.readingHydrationVersion}
             annotations={store.annotations}
             bookmarks={store.bookmarks}
             onAddAnnotation={store.addAnnotation}
@@ -583,7 +625,7 @@ function ReaderWorkspace() {
             annotations={store.annotations}
             bookmarks={store.bookmarks}
             selectedBookId={mindMapBookId}
-            onChangeBookId={setMindMapBookId}
+            onChangeBookId={handleChangeMindMapBookId}
             onJumpToParagraph={handleJumpToParagraph}
           />
         </main>

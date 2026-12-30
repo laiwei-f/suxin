@@ -66,12 +66,20 @@ import {
   EntityComposerDraft,
   EntityComposerModal,
 } from './EntityComposerModal';
+import {
+  flushReadingProgressNow,
+  getSavedScrollAnchor,
+  hasSessionTouchedScroll,
+  ScrollAnchor,
+  setSavedScrollAnchor,
+} from '../lib/readingProgress';
 
 interface ReadingCanvasProps {
   book: BookData;
   chapter: ChapterData;
   prefs: ReaderPreferences;
   onUpdatePrefs: (patch: Partial<ReaderPreferences>) => void;
+  scrollHydrationVersion?: number;
   annotations: AnnotationItem[];
   bookmarks: BookmarkItem[];
   onAddAnnotation: (input: {
@@ -753,69 +761,6 @@ type ViewedEntity =
 
 const MARGINALIA_CARD_ANCHOR_Y = 16;
 
-interface ScrollAnchor {
-  top: number;
-  paragraphId?: string;
-  offsetPx?: number;
-}
-
-const SCROLL_STORAGE_KEY = 'suxin_scroll_v1';
-const MAX_SCROLL_ENTRIES = 120;
-const scrollMemory = new Map<string, ScrollAnchor>();
-let scrollMemoryHydrated = false;
-let scrollPersistTimer: number | null = null;
-
-function hydrateScrollMemory() {
-  if (scrollMemoryHydrated) return;
-  scrollMemoryHydrated = true;
-  try {
-    const raw = window.localStorage.getItem(SCROLL_STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-        scrollMemory.set(k, { top: Math.round(v) });
-      } else if (v && typeof v === 'object') {
-        const obj = v as Record<string, unknown>;
-        const top = typeof obj.top === 'number' && Number.isFinite(obj.top) ? Math.max(0, Math.round(obj.top)) : 0;
-        const paragraphId = typeof obj.paragraphId === 'string' && obj.paragraphId ? obj.paragraphId : undefined;
-        const offsetPx = typeof obj.offsetPx === 'number' && Number.isFinite(obj.offsetPx) ? Math.round(obj.offsetPx) : undefined;
-        scrollMemory.set(k, { top, paragraphId, offsetPx });
-      }
-    }
-  } catch {
-    // Ignore storage read errors in restricted iframe environments
-  }
-}
-
-function flushScrollMemoryNow() {
-  if (scrollPersistTimer !== null) {
-    window.clearTimeout(scrollPersistTimer);
-    scrollPersistTimer = null;
-  }
-  try {
-    const entries = Array.from(scrollMemory.entries());
-    const trimmed =
-      entries.length > MAX_SCROLL_ENTRIES
-        ? entries.slice(entries.length - MAX_SCROLL_ENTRIES)
-        : entries;
-    const obj: Record<string, ScrollAnchor> = {};
-    for (const [k, v] of trimmed) {
-      obj[k] = v;
-    }
-    window.localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify(obj));
-  } catch {
-    // Ignore quota / storage errors
-  }
-}
-
-function persistScrollMemorySoon() {
-  if (scrollPersistTimer !== null) {
-    window.clearTimeout(scrollPersistTimer);
-  }
-  scrollPersistTimer = window.setTimeout(flushScrollMemoryNow, 160);
-}
-
 function captureScrollAnchor(container: HTMLElement): ScrollAnchor {
   const top = Math.max(0, Math.round(container.scrollTop));
   if (top <= 2) return { top: 0 };
@@ -869,19 +814,6 @@ function applyScrollAnchor(container: HTMLElement, anchor: ScrollAnchor) {
     }
   }
   container.scrollTop = anchor.top;
-}
-
-function setSavedScrollAnchor(key: string, anchor: ScrollAnchor) {
-  hydrateScrollMemory();
-  // Refresh insertion order for simple LRU trimming
-  scrollMemory.delete(key);
-  scrollMemory.set(key, anchor);
-  persistScrollMemorySoon();
-}
-
-function getSavedScrollAnchor(key: string): ScrollAnchor | null {
-  hydrateScrollMemory();
-  return scrollMemory.get(key) ?? null;
 }
 
 interface LeaderLineCoords {
@@ -1066,6 +998,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   chapter,
   prefs,
   onUpdatePrefs,
+  scrollHydrationVersion = 0,
   annotations,
   bookmarks,
   onAddAnnotation,
@@ -1100,6 +1033,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
   const isRestoringScrollRef = useRef(false);
   const scrollCaptureTimerRef = useRef<number | null>(null);
   const cancelRestoreRef = useRef<(() => void) | null>(null);
+  const userScrolledKeyRef = useRef<string | null>(null);
   const scrollKey = `${book.id}::${chapter.id}`;
   const activeScrollKeyRef = useRef(scrollKey);
   activeScrollKeyRef.current = scrollKey;
@@ -1265,6 +1199,11 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       return;
     }
 
+    // Never overwrite a chapter the user has already scrolled during this session when disk state finishes hydrating
+    if (scrollHydrationVersion > 0 && hasSessionTouchedScroll(scrollKey)) {
+      return;
+    }
+
     const anchor = getSavedScrollAnchor(scrollKey);
     if (!anchor || anchor.top <= 0) {
       isRestoringScrollRef.current = false;
@@ -1320,25 +1259,63 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
       if (settleId !== null) window.clearTimeout(settleId);
       ro?.disconnect();
       cancelRestoreRef.current = null;
+      isRestoringScrollRef.current = false;
+    };
+  }, [scrollKey, hasExplicitJumpTarget, scrollHydrationVersion]);
+
+  // Capture & flush the live scroll anchor cleanly on chapter switch or unmount
+  useEffect(() => {
+    const key = scrollKey;
+    return () => {
       if (scrollCaptureTimerRef.current !== null) {
         window.clearTimeout(scrollCaptureTimerRef.current);
         scrollCaptureTimerRef.current = null;
       }
-      // Only capture from the live container if its DOM still belongs to this scrollKey
-      // (avoids overwriting Chapter A's saved anchor with Chapter B's paragraphs on switch)
       if (
         containerRef.current &&
-        containerRef.current.dataset.scrollKey === scrollKey &&
-        !isRestoringScrollRef.current
+        containerRef.current.dataset.scrollKey === key &&
+        !isRestoringScrollRef.current &&
+        userScrolledKeyRef.current === key
       ) {
-        setSavedScrollAnchor(scrollKey, captureScrollAnchor(containerRef.current));
-        flushScrollMemoryNow();
-      } else {
-        flushScrollMemoryNow();
+        setSavedScrollAnchor(key, captureScrollAnchor(containerRef.current));
       }
-      isRestoringScrollRef.current = false;
+      flushReadingProgressNow();
     };
-  }, [scrollKey, hasExplicitJumpTarget]);
+  }, [scrollKey]);
+
+  // Immediately persist exact scroll position when closing the window/tab or minimizing
+  useEffect(() => {
+    const flushLiveScroll = () => {
+      if (scrollCaptureTimerRef.current !== null) {
+        window.clearTimeout(scrollCaptureTimerRef.current);
+        scrollCaptureTimerRef.current = null;
+      }
+      const el = containerRef.current;
+      const key = activeScrollKeyRef.current;
+      if (
+        el &&
+        el.dataset.scrollKey === key &&
+        !isRestoringScrollRef.current &&
+        (userScrolledKeyRef.current === key || el.scrollTop > 2)
+      ) {
+        setSavedScrollAnchor(key, captureScrollAnchor(el));
+      }
+      flushReadingProgressNow();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushLiveScroll();
+      }
+    };
+    window.addEventListener('beforeunload', flushLiveScroll);
+    window.addEventListener('pagehide', flushLiveScroll);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushLiveScroll);
+      window.removeEventListener('pagehide', flushLiveScroll);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     if (focusedAnnotationId) {
@@ -2206,6 +2183,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
           if (isRestoringScrollRef.current) return;
           const target = e.currentTarget;
           const capturedKey = scrollKey;
+          userScrolledKeyRef.current = capturedKey;
           if (scrollCaptureTimerRef.current !== null) {
             window.clearTimeout(scrollCaptureTimerRef.current);
           }
