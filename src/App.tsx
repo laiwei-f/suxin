@@ -51,6 +51,7 @@ function ReaderWorkspace() {
   );
 
   const [tocOpen, setTocOpen] = useState(true);
+  const [tocRevealToken, setTocRevealToken] = useState(0);
   const [assistantOpen, setAssistantOpen] = useState(true);
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -169,6 +170,7 @@ function ReaderWorkspace() {
       setFocusedParagraphId(paragraphId);
       setFocusedAnnotationId(annotationId || null);
       setFocusedEntityTarget(entityTarget || null);
+      setTocRevealToken((v) => v + 1);
       setActiveTab('reader');
     },
     []
@@ -549,6 +551,7 @@ function ReaderWorkspace() {
                 onSelectChapter={handleSelectChapter}
                 onOpenBookshelf={() => setActiveTab('bookshelf')}
                 annotationCountsByChapter={annotationCountsByChapter}
+                revealToken={tocRevealToken}
               />
             </div>
           )}
