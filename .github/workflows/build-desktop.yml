@@ -33,6 +33,42 @@ jobs:
       - name: Install frontend dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Generate desktop icons from cover.webp (preserve transparency)
+        shell: pwsh
+        run: |
+          if (!(Test-Path "public/cover.webp") -and (Test-Path "cover.webp")) {
+            New-Item -ItemType Directory -Force -Path "public" | Out-Null
+            Copy-Item "cover.webp" "public/cover.webp" -Force
+          }
+          if (Test-Path "public/cover.webp") {
+            python -m pip install -q pillow
+            $py = @'
+          from PIL import Image
+          import os
+
+          src = Image.open("public/cover.webp").convert("RGBA")
+          side = max(src.width, src.height)
+          canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+          canvas.paste(src, ((side - src.width) // 2, (side - src.height) // 2), src)
+
+          resample = getattr(Image, "Resampling", Image).LANCZOS
+          os.makedirs("src-tauri/icons", exist_ok=True)
+          canvas.resize((512, 512), resample).save("src-tauri/icons/icon.png")
+          canvas.resize((256, 256), resample).save("src-tauri/icons/128x128@2x.png")
+          canvas.resize((128, 128), resample).save("src-tauri/icons/128x128.png")
+          canvas.resize((32, 32), resample).save("src-tauri/icons/32x32.png")
+          canvas.save(
+              "src-tauri/icons/icon.ico",
+              format="ICO",
+              sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+          )
+          print("Generated transparent Tauri icons from public/cover.webp")
+          '@
+            $py | python -
+          } else {
+            Write-Host "No cover.webp found, using existing src-tauri/icons."
+          }
+
       - name: Build Tauri Windows .exe
         run: npx --yes @tauri-apps/cli@2 build
         env:
