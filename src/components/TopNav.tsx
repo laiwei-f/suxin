@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   BookOpen,
-  Feather,
   FileText,
   GitFork,
   Library,
@@ -95,9 +94,13 @@ export const TopNav: React.FC<TopNavProps> = ({
       >
         <span
           aria-hidden="true"
-          className="w-7 h-7 rounded-full bg-white dark:bg-slate-900 shadow-xs ring-1 ring-orange-100 dark:ring-slate-700 flex items-center justify-center text-[#F97316] dark:text-orange-400 group-hover:scale-105 group-hover:-rotate-12 transition-transform duration-200"
+          className="w-7 h-7 rounded-full overflow-hidden bg-white dark:bg-slate-900 shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform duration-200"
         >
-          <Feather className="w-3.5 h-3.5 stroke-[2.2]" />
+          <img
+            src="/app-icon.png"
+            alt=""
+            className="w-full h-full object-cover"
+          />
         </span>
         <span className="text-[15px] font-semibold tracking-[0.06em] text-slate-800 dark:text-slate-100 select-none">
           素心读鉴

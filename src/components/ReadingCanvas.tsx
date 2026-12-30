@@ -2597,20 +2597,72 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
 
         {/* Unified Paragraph-Paired Rows — each paragraph dynamically grows to match its fanned annotation stack */}
         <div>
-          {chapter.paragraphs.map((p, pIdx) => {
+          {(() => {
+            const canMergeInlineSub = (subPara: ParagraphData) => {
+              if (subPara.images && subPara.images.length > 0) return false;
+              if (subPara.scholarNotes && subPara.scholarNotes.length > 0) return false;
+              if ((annotationsByPara[subPara.id] || []).length > 0) return false;
+              const subBm = bookmarksByPara[subPara.id];
+              if (subBm && (subBm.isStarred || subBm.customTags.length > 0)) return false;
+              if (userTranslationsByPara[subPara.id]?.content) return false;
+              if (isMeaningfulTranslation(subPara.translation)) return false;
+              if (editingTranslationParaId === subPara.id) return false;
+              return true;
+            };
+
+            const inlineMergedSubByHeadIdx = new Map<number, number>();
+            const inlineConsumedSubIndices = new Set<number>();
+
+            for (let i = 0; i < chapter.paragraphs.length; i++) {
+              if (inlineConsumedSubIndices.has(i)) continue;
+              if (getHeadingParagraphRole(chapter, i, isContentsView) !== 'heading') continue;
+              let nextIdx = i + 1;
+              let hasIntermediateContent = false;
+              while (nextIdx < chapter.paragraphs.length) {
+                const mid = chapter.paragraphs[nextIdx];
+                if ((mid?.originalText || '').trim()) break;
+                if (
+                  (mid.images && mid.images.length > 0) ||
+                  (mid.scholarNotes && mid.scholarNotes.length > 0) ||
+                  (annotationsByPara[mid.id] || []).length > 0
+                ) {
+                  hasIntermediateContent = true;
+                  break;
+                }
+                nextIdx++;
+              }
+              if (
+                !hasIntermediateContent &&
+                nextIdx < chapter.paragraphs.length &&
+                getHeadingParagraphRole(chapter, nextIdx, isContentsView) === 'subheading' &&
+                canMergeInlineSub(chapter.paragraphs[nextIdx])
+              ) {
+                inlineMergedSubByHeadIdx.set(i, nextIdx);
+                inlineConsumedSubIndices.add(nextIdx);
+              }
+            }
+
+            return chapter.paragraphs.map((p, pIdx) => {
+            if (inlineConsumedSubIndices.has(pIdx)) return null;
             const headingRole = getHeadingParagraphRole(chapter, pIdx, isContentsView);
             const isHeadingPara = headingRole === 'heading';
             const isSubHeadingPara = headingRole === 'subheading';
+            const inlineSubIdx = inlineMergedSubByHeadIdx.get(pIdx);
+            const inlineSubPara =
+              inlineSubIdx !== undefined ? chapter.paragraphs[inlineSubIdx] : null;
             let nextNonEmptyIdx = pIdx + 1;
             while (nextNonEmptyIdx < chapter.paragraphs.length) {
               if ((chapter.paragraphs[nextNonEmptyIdx]?.originalText || '').trim()) break;
               nextNonEmptyIdx++;
             }
             const hasAttachedSubHeading =
+              !inlineSubPara &&
               isHeadingPara &&
               nextNonEmptyIdx < chapter.paragraphs.length &&
               getHeadingParagraphRole(chapter, nextNonEmptyIdx, isContentsView) === 'subheading';
-            const isLastPara = pIdx === chapter.paragraphs.length - 1;
+            const isLastPara =
+              pIdx === chapter.paragraphs.length - 1 ||
+              (inlineSubIdx !== undefined && inlineSubIdx === chapter.paragraphs.length - 1);
             const rowGapClass = isLastPara
               ? 'mb-0'
               : hasAttachedSubHeading
@@ -2620,6 +2672,9 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   : 'mb-2.5';
             const paraAnnotations = annotationsByPara[p.id] || [];
             const paraEntityMarks = entityMarksByPara[p.id] || [];
+            const inlineSubEntityMarks = inlineSubPara
+              ? entityMarksByPara[inlineSubPara.id] || []
+              : [];
             const bookmark = bookmarksByPara[p.id];
             const isStarred = Boolean(bookmark?.isStarred);
             const customTags = bookmark?.customTags || [];
@@ -2941,7 +2996,7 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                   >
                     {p.originalText && (
                       <p
-                        className={`relative whitespace-pre-wrap ${
+                        className={`relative ${inlineSubPara ? 'whitespace-normal' : 'whitespace-pre-wrap'} ${
                           isHeadingPara
                             ? `${headingFontSizeClass} font-bold text-slate-950 dark:text-white tracking-wide mt-2 ${
                                 hasAttachedSubHeading ? 'mb-0 pt-0.5 pb-1' : 'mb-1 py-0.5'
@@ -2966,6 +3021,19 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                           highlights,
                           paraEntityMarks,
                           isTracedParagraph ? (focusedEntityTarget ?? null) : null
+                        )}
+                        {inlineSubPara && (
+                          <span id={`para-${inlineSubPara.id}`} data-para-source={inlineSubPara.id}>
+                            {' '}
+                            {renderSegments(
+                              inlineSubPara,
+                              [],
+                              inlineSubEntityMarks,
+                              focusedEntityTarget && focusedParagraphId === inlineSubPara.id
+                                ? focusedEntityTarget
+                                : null
+                            )}
+                          </span>
                         )}
                       </p>
                     )}
@@ -3211,7 +3279,8 @@ export const ReadingCanvas: React.FC<ReadingCanvasProps> = ({
                 </div>
               </article>
             );
-          })}
+          });
+          })()}
         </div>
         </>
         )}
